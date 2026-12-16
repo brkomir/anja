@@ -1,6 +1,6 @@
 {
   "_": "Per-file byte pins for the ALWAYS-LOADED band (CLAUDE.md, AGENTS.md, .claude/rules/*.md). Read by .claude/hooks/check-memory-budget.sh ARM 3, which WARNS (never denies) when a write would take a file past its pin and the edit GROWS it. Regenerate after a displacement commit with: bash .claude/hooks/check-memory-budget.sh --refresh-pins  — that mode ratchets DOWN only, so raising a pin is a deliberate hand edit of this file.",
-  "refreshed": "2026-11-01",
+  "refreshed": "2026-12-06",
   "pins": {
     ".claude/rules/actions.md": 3082,
     ".claude/rules/active-recall.md": 61543,
@@ -8,9 +8,9 @@
     ".claude/rules/bash-environment.md": 35053,
     ".claude/rules/behavioral-anti-patterns.md": 30547,
     ".claude/rules/components.md": 35163,
-    ".claude/rules/copy.md": 39638,
+    ".claude/rules/copy.md": 39875,
     ".claude/rules/i18n.md": 45665,
-    ".claude/rules/migrations.md": 18105,
+    ".claude/rules/migrations.md": 18709,
     ".claude/rules/nextjs.md": 19299,
     ".claude/rules/processing.md": 11906,
     ".claude/rules/prompts.md": 50811,
@@ -20,8 +20,8 @@
     ".claude/rules/tests-e2e.md": 22003,
     ".claude/rules/tests-integration.md": 19798,
     ".claude/rules/tests-unit.md": 86771,
-    ".claude/rules/typescript.md": 18187,
+    ".claude/rules/typescript.md": 18387,
     "AGENTS.md": 1536,
-    "CLAUDE.md": 11292
+    "CLAUDE.md": 11290
   }
 }

@@ -87,6 +87,7 @@ Public API (each consumer passes its OWN directories — see `lifecycle_status`)
   standby_marker(state_dir, sid)             -> path of the /standby marker
   read_standby(path)                         -> (epoch:int, sha:str)
   lifecycle_status(sid, state_dir, sessions_dir) -> 'EXITED' | 'STANDBY' | 'WRAPPING' | 'WRAPPED' | 'ACTIVE'
+  listener_alive(state_dir, sid8)            -> bool: a LIVE mail-listen process holds the seat's pid file
   project_key(root)                          -> the harness's <key> for a root (per UTF-16 unit; >200 suffixed)
   repo_root(cwd=None)                        -> the MAIN checkout's root, as the harness keys it
   project_key_dir(root=None, cwd=None)       -> ~/.claude/projects/<key>
@@ -445,6 +446,44 @@ def lifecycle_status(sid, state_dir, sessions_dir):
         return 'STANDBY'
     # A superseded exit leaves its marker standing, so `wrap_state` floors both wrap markers on it.
     return wrap_state(state_dir, sid) or 'ACTIVE'
+
+
+def listener_alive(state_dir, sid8):
+    """True when the seat's inbound-mail listener PROCESS is running: `state_dir/mail-listen-<sid8>.pid`
+    (written by `mail-listen` at every arm, overwritten by each re-arm) names a live pid whose command
+    line is a mail-listen. The ONE Python copy (2026-11-08: session-manifest,
+    review-queue and keep-warm-gate each carried their own, and the three disagreed on a pid we may not
+    signal); `session-manifest.listener_live`, `review-queue.listener_alive` and
+    `.claude/hooks/keep-warm-gate.py` (loaded by path, the way that hook loads post-compact-deferral.py)
+    all read this one. Same instrument as session-start.sh and mail-listen-arm-reminder.sh (kill -0 PLUS
+    `ps -o command=`).
+
+    NOT live: a missing file; an unparseable or out-of-range pid (OverflowError is caught: a sender's
+    advisory must never raise after its mail landed); a dead pid; a LIVE pid whose command line is not
+    a mail-listen (a dead listener's pid recycled by another process — this box cycles its pid space in
+    minutes). A pid we may not signal (EPERM) is decided by its command line like any other. A ps that
+    cannot run reads LIVE: say nothing rather than a false "not listening". The `pid <= 0` guard has no
+    arm (ps -p 0 names kernel_task, so every mutant survives it); it stays as a plain refusal."""
+    p = os.path.join(state_dir, f'mail-listen-{(sid8 or "").lower()[:8]}.pid')
+    try:
+        with open(p, encoding='utf-8') as f:
+            pid = int(f.read(32).strip().split()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:
+        pass  # EPERM: a live process we may not signal; the command check below decides
+    try:
+        cmd = subprocess.run(['ps', '-p', str(pid), '-o', 'command='],
+                             capture_output=True, text=True, errors='replace', timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True  # cannot tell: say nothing rather than a false "not listening"
+    return 'mail-listen' in cmd
 
 
 # ────────────────────────────────────────────────────────────────────────────────

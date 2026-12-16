@@ -42,6 +42,7 @@ const args = Object.fromEntries(
     return [k, v ?? "true"];
   }),
 );
+if (args.help === "true") { console.log("usage: node scripts/l-ref-drift-detect.mjs [--threshold=0.3] [--all]  (read-only)"); process.exit(0); }
 const THRESHOLD = parseFloat(args.threshold ?? "0.3");
 const SHOW_ALL = args.all === "true";
 
@@ -124,7 +125,8 @@ function walkMd(dir, out = []) {
     const p = join(dir, entry);
     let st;
     try { st = statSync(p); } catch { continue; }
-    if (st.isDirectory()) walkMd(p, out);
+    // Skip ONLY the helper-worktree root (`.claude/worktrees/`, ~30x the real corpus), not every dir named "worktrees".
+    if (st.isDirectory()) { if (p !== join(ROOT, "worktrees")) walkMd(p, out); }
     else if (entry.endsWith(".md")) out.push(p);
   }
   return out;

@@ -512,25 +512,31 @@ def control_i46(acts):
 def control_auto(results, acts):
     """A hook-directed AUTO /pre-compact (the AUTO PRE-COMPACT hook line, then the seat's own Skill call)
     must leave no /pre-compact act of his. Void, so failed, when no AUTO run is found or when no
-    /pre-compact of his is seen anywhere (then the instrument could not have seen a leak)."""
+    /pre-compact of his is seen anywhere (then the instrument could not have seen a leak).
+    A hook line directs only the FIRST /pre-compact Skill call after it, and none past a compaction: an
+    owner-typed /pre-compact within 600 s of an already-answered hook is his (2026-11-15)."""
     mine = collections.defaultdict(list)
     for a in acts:
         if a["kind"] == "command" and a.get("cmd") == "pre-compact":
             mine[a["sid"]].append(a)
-    runs, leaks = 0, []
+    runs, leaks, at = 0, [], []
     for res in results:
+        last = 0                                     # the line of the previous /pre-compact Skill call
         for n, ts, skill in res["skill_runs"]:
             if skill != "pre-compact":
                 continue
-            prior = [h for h in res["auto_hooks"] if h[0] < n and 0 <= secs(h[1], ts) <= 600]
+            prior = [h for h in res["auto_hooks"] if last < h[0] < n and 0 <= secs(h[1], ts) <= 600
+                     and not any(h[0] < c[0] < n for c in res["compactions"])]
+            last = n
             if not prior:
                 continue
             runs += 1
+            at.append((res["stem"], ts))
             leaks += [a["uuid"] for a in mine[res["stem"]] if prior[-1][0] <= a["line"] <= n + 5
                       and secs(prior[-1][1], a["ts"]) >= 0 and secs(ts, a["ts"]) <= 60]
     his = sum(len(v) for v in mine.values())
     ok = runs > 0 and not leaks and his > 0
-    return {"name": "C2 a hook-directed AUTO /pre-compact is not his", "ok": ok,
+    return {"name": "C2 a hook-directed AUTO /pre-compact is not his", "ok": ok, "runs_at": at,
             "detail": "%d AUTO runs found, %d leaked into his acts%s; his own /pre-compact acts: %d" % (
                 runs, len(leaks), (" (" + ", ".join(leaks[:3]) + ")") if leaks else "", his)}
 
@@ -1372,7 +1378,8 @@ def candidates_json(R):
         d["label"] = clip(c["label"])
         out.append(d)
     return {"generated": R["now"].strftime("%Y-%m-%dT%H:%M:%SZ"), "window_start": R["window_start"] or R["data_start"],
-            "excluded_sessions": R["excluded"], "controls": R["controls"], "trend": R["trend"],
+            "excluded_sessions": R["excluded"], "trend": R["trend"],
+            "controls": [{k: v for k, v in c.items() if k != "runs_at"} for c in R["controls"]],
             "movements": R["movements"], "corpus": R.get("corpus"),
             "secret_records": [a["uuid"] for a in R["acts"] if a.get("secret")], "candidates": out}
 
@@ -1462,8 +1469,20 @@ def cmd_maintain(P, a, now=None):
 
 # ── self-test ───────────────────────────────────────────────────────────────────────────────────────
 D1, D2, D3 = "2026-10-05", "2026-10-06", "2026-10-08"
-FX = {k: "%s-0000-4000-8000-00000000000%d" % (k, i) for i, k in enumerate(
-    ("aaaaaaa1", "aaaaaaa2", "aaaaaaa3", "aaaaaaa4", "aaaaaaa5", "aaaaaaa6", "eeeeeee1", "bbbbbbb1"))}
+FX = {k: "%s-0000-4000-8000-%012d" % (k, i) for i, k in enumerate(
+    ("aaaaaaa1", "aaaaaaa2", "aaaaaaa3", "aaaaaaa4", "aaaaaaa5", "aaaaaaa6", "eeeeeee1", "bbbbbbb1", "bbbbbbb2",
+     "bbbbbbb3", "bbbbbbb4", "bbbbbbb5"))}
+# C2c: per session, the AUTO PRE-COMPACT hook at 13:00, then (minute, event): S a Skill call, B a compaction,
+# O his own typed /pre-compact. The first replays a recorded case of 2026-11-15; the other two each need ONE leg of
+# the pairing rule (first Skill call after the hook only; none past a compaction), so each leg is load-bearing;
+# the fourth puts another skill's call between the hook and the /pre-compact, which must still pair.
+AUTO_REPLAYS = {"bbbbbbb2": (("01", "S", "pre-compact", "--keep-listening"), ("04", "B"), ("08", "O"),
+                             ("08", "S", "pause", "--compact"), ("09", "S", "pre-compact", None)),
+                "bbbbbbb3": (("01", "S", "pre-compact", None), ("05", "O"), ("06", "S", "pre-compact", None)),
+                "bbbbbbb4": (("02", "B"), ("05", "O"), ("06", "S", "pre-compact", None)),
+                "bbbbbbb5": (("01", "S", "pause", None), ("02", "S", "pre-compact", None), ("05", "O"))}
+AUTO_REPLAY_RUNS = {"bbbbbbb2": [D2 + "T13:01:00"], "bbbbbbb3": [D2 + "T13:01:00"], "bbbbbbb4": [],
+                    "bbbbbbb5": [D2 + "T13:02:00"]}
 # Planted credential shapes, assembled from parts so this file never carries one as a literal.
 PLANTED = ("e" + "yJ" + "hbGciOiJIUzI1NiJ9.cGF5bG9hZHZhbHVl", "s" + "k-" + "proj-" + "Q7r2" * 6)
 # One value per remaining SECRET_SHAPES entry, in the same order, each matching that shape alone.
@@ -1598,6 +1617,22 @@ def _fixture(root, hazard=False, drop_i46=False, drop_token=False, drop_area=Fal
         {"type": "tool_use", "id": "toolu_x2", "name": "Skill", "input": {"skill": "pre-compact"}}]}})    # sub-agent's
     if not drop_own_pc:                                                  # Skill call is no AUTO run of his seat
         cmd(FX["aaaaaaa5"], D3, "14:01", "pre-compact")
+    for key, events in AUTO_REPLAYS.items():                             # C2c
+        sb = FX[key]
+        put(sb, D2, "13:00", {"type": "attachment", "attachment": {"type": "hook_additional_context",
+                              "content": ["\u23f3 AUTO PRE-COMPACT \u2014 context is at 697,394"]}})
+        for i, (mm, kind, *rest) in enumerate(events):
+            if kind == "B":
+                put(sb, D2, "13:" + mm, {"type": "system", "subtype": "compact_boundary",
+                                         "compactMetadata": {"trigger": "auto"}})
+            elif kind == "O" and not drop_own_pc:                        # his own, typed: origin human
+                put(sb, D2, "13:" + mm, {"type": "user", "uuid": "owner-pc-" + key, "origin": {"kind": "human"},
+                    "message": {"role": "user", "content": "<command-message>pre-compact</command-message>\n"
+                                "<command-name>/pre-compact</command-name>\n<command-args>--wait --pause</command-args>"}})
+            elif kind == "S":
+                put(sb, D2, "13:" + mm, {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "toolu_%s%d" % (key[-1], i), "name": "Skill",
+                     "input": dict({"skill": rest[0]}, **({"args": rest[1]} if rest[1] else {}))}]}})
     for sid in ("7000" + "0000-0000-4000-8000-000000000009",):           # case 6: EXCLUDE_ALWAYS
         cmd(sid, D3, "10:30", "eps")
         cmd(sid, D3, "10:31", "zeta")
@@ -1727,6 +1762,11 @@ def _cases(o):
          and hold("yes", "no") == ""),                                  # the newest row of a key decides
         ("C1 control finds the I46 record", R["controls"][0]["ok"]),
         ("C2 control: the AUTO /pre-compact is not his", R["controls"][1]["ok"]),
+        ("C2c a hook answered before a compaction directs no later /pre-compact; his typed one is his",
+         R["controls"][1]["ok"] and all(
+             [t for s, t in R["controls"][1]["runs_at"] if s == FX[key]] == want and any(
+                 a["uuid"] == "owner-pc-" + key and a["kind"] == "command" and a.get("cmd") == "pre-compact"
+                 for a in his) for key, want in AUTO_REPLAY_RUNS.items())),
         ("corpus control hits the planted token", o["corpus_ok"] is True),
         ("10a (d) a built-in command's argument is read", "args:/model opus" in keys),
         ("10b (f) a free-text answer is his", "use the staging copy instead" in reps),

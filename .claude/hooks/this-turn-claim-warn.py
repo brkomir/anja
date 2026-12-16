@@ -2,7 +2,8 @@
 """Stop + UserPromptSubmit hook — flag a reply that says it checked something "this turn" when no tool ran.
 
 Prevents: NEW class — a plain-English answer (/eli5, /explain) claims a this-turn check with 0 tool calls before
-the reply. The /eli5 Iron rule says every claim is derived in that invocation or marked unverified in its own
+the reply. Second arm, any main-session turn: an ABSENCE claim ("I don't have your
+name", "I can't find", "no record of") with 0 tool calls in the turn — ABSENCE_RE, scan_absence. The /eli5 Iron rule says every claim is derived in that invocation or marked unverified in its own
 sentence; the plain register strips the apparatus the owner would check the claim with, so a false "I re-checked
 it this turn" is unfalsifiable on his side. Measured 2026-10-25 over the 35 post-fold /eli5 answers that claimed
 a this-turn check: 2 had 0 tool calls before the reply (2026-10-18, 35 s after the command: "I re-checked the federation
@@ -77,6 +78,49 @@ def negated(clause):
     v, w = VERB_RE.search(clause), WEAK_NEG_RE.search(clause)
     return bool(v and w) and w.start() <= v.end() + 1
 QUOTED_RE = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`')
+# ABSENCE arm (widening the exception the docstring records past /eli5 and /explain): any MAIN-session
+# turn whose reply says it lacks something ("I don't have your ...", "I can't find", "no record of") with 0 tool calls
+# in the turn. Founding case: a 0-tool reply opening "I don't have your name from anything you've
+# told me directly" about a fact the repo held. Accepted, documented false alarm: an honest "I don't know what that
+# 777777 refers to" fires too (nothing to search; the continuation says so) - test arm 14d. "I don't know yet" (no
+# object word within 2 words after the verb) and a quoted claim stay silent. A fire is read by hand before it counts toward anything.
+# Measured 2026-12-03 before shipping, all 386 top-level transcripts (26.7 GB, 10 files over 400 MB) replayed at each
+# Stop record: 21 fires on 77,707 Stops, 18 of 23,205 turns, the founding case among them (counts only, nothing read).
+# Narrowed after review (2026-12-03): no "a"/"any" in the object list ("I don't have a
+# strong preference", "I don't have any objection to the rename" are idioms, not absence claims; the object word must
+# come within 2 words, not 3), "can't find" needs an object word
+# ("I can't find a reason to object" stays silent), and blockquote lines and fenced blocks are blanked like quotes.
+_OBJ = r"(?:your|the|that|this|his|her|their|its)"
+ABSENCE_RE = re.compile(r"\bI (?:(?:don.?t|do not) (?:know|have)(?:\W+\w+){0,2}?\W+" + _OBJ + r"\b"
+                        r"|(?:can.?t|cannot|couldn.?t) find(?:\W+\w+){0,2}?\W+(?:" + _OBJ[3:-1] + r"|it|them)\b)"
+                        r"|\b[Nn]o record of\b")
+FENCE_RE = re.compile(r"```.*?```", re.S)
+BLOCKQUOTE_RE = re.compile(r"^[ \t]*>.*$", re.M)
+NOT_A_PROMPT = ('<task-notification>', '<local-command-')  # string user records that do not start a turn
+
+
+def scan_absence(recs):
+    """(tool_calls, claims) for the newest turn, counted from the newest TYPED prompt (task notifications, local
+    command output and isMeta records do not start a turn), over every assistant text block, quotes blanked.
+    Claims count only after the newest string user record of ANY kind (last_turn): a notification wake later in the
+    same typed turn must not re-fire on a claim its first Stop already handled, or block mode re-blocks a seat that
+    answered "nothing to search" at every wake. Tools still count over the whole typed turn."""
+    i = next((j for j in range(len(recs) - 1, -1, -1) if recs[j].get('type') == 'user'
+              and not recs[j].get('isSidechain') and not recs[j].get('isMeta')
+              and isinstance((recs[j].get('message') or {}).get('content'), str)
+              and not recs[j]['message']['content'].lstrip().startswith(NOT_A_PROMPT)), None)
+    w = last_turn(recs)[0]
+    tools, claims = 0, []
+    for k, r in (enumerate(recs[i + 1:], i + 1) if i is not None else []):
+        c = (r.get('message') or {}).get('content') if r.get('type') == 'assistant' and not r.get('isSidechain') else None
+        for b in (c if isinstance(c, list) else []):
+            if isinstance(b, dict) and b.get('type') == 'tool_use':
+                tools += 1
+            elif isinstance(b, dict) and b.get('type') == 'text' and k > w:
+                claims += [{'sentence': s.strip()[:300], 'uuid': r.get('uuid'), 'ts': r.get('timestamp')}
+                           for s in SENT_SPLIT.split(BLOCKQUOTE_RE.sub(' ', FENCE_RE.sub(' ', b.get('text', ''))))
+                           if ABSENCE_RE.search(QUOTED_RE.sub(' ', s))]
+    return tools, claims
 
 
 def now_iso():
@@ -210,6 +254,10 @@ def main(inp):
         except Exception:
             pass
         claims = fire.get('claims') or []
+        if fire.get('arm') == 'absence':
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                                                     'additionalContext': '⚠️ ' + fire.get('msg', '')}}))
+            return
         quoted = ' | '.join('"' + c.get('sentence', '') + '"' for c in claims[:3])
         msg = ('⚠️ THIS-TURN CLAIM WITH NO TOOL CALL (this-turn-claim-warn.py, warn-mode): your last /%s reply '
                'said it checked something this turn, and the turn ran 0 tool calls before the reply: %s '
@@ -232,6 +280,24 @@ def main(inp):
         return
     in_scope, tools, claims, cmd = scan_turn(recs)
     if not in_scope or tools > 0 or not claims:
+        tools, claims = scan_absence(recs)  # one arm fires per stop, so at most one JSON document
+        if tools > 0 or not claims:
+            return
+        fire = {'ts': now_iso(), 'sid8': sid8, 'command': '', 'arm': 'absence', 'tool_calls': 0, 'claims': claims}
+        append_log(root, fire)
+        sys.stderr.write('this-turn-claim-warn: absence claim with 0 tool calls: %s\n' % claims[0]['sentence'][:160])
+        msg = ('you wrote an absence claim with no tool call this turn. Search before standing by it (a repo-wide '
+               'grep, git log, the obvious file), or say plainly that there is nothing to search. Claim: %s'
+               % claims[0]['sentence'][:300])
+        if os.environ.get('THIS_TURN_CLAIM_MODE') == 'block':
+            print(json.dumps({'decision': 'block', 'reason': 'BLOCKED STOP (this-turn-claim-warn, absence arm): ' + msg}))
+            return
+        try:
+            os.makedirs(state_dir, exist_ok=True)
+            with open(marker, 'w') as f:
+                json.dump(dict(fire, msg='ABSENCE CLAIM (this-turn-claim-warn, warn-mode): in your last reply ' + msg), f)
+        except Exception:
+            pass
         return
     fire = {'ts': now_iso(), 'sid8': sid8, 'command': cmd, 'tool_calls': tools, 'claims': claims}
     append_log(root, fire)

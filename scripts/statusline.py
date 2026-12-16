@@ -2,7 +2,7 @@
 """Claude Code status line: prompt-cache countdown, context fill, plan usage, Fable usage, sub-agents, Remote Control.
 
 Reads the session JSON Claude Code pipes on stdin and prints up to six rows,
-laid out as two columns of three. Every segment is skipped when its data is
+laid out as two columns of three, under a full-width `now` row and a `model` row. Every segment is skipped when its data is
 absent, so an older Claude Code or a fresh session prints less rather than
 failing. Never raises: any error prints nothing.
 
@@ -147,6 +147,16 @@ def cache_line(data, now):
         return row("cache", cells, duration(left), dim(" · ".join(detail) + miss_cause(pc)), color)
 
     recache = pc.get("recache_tokens_if_cold")
+    if recache is None and awaiting_first_usage(data):
+        # Right after a /compact the conversation is new: Claude Code sends no re-cache figure until the next request
+        # records its size, and counts that first write under expected_rebuilds, never as a miss
+        # (code.claude.com/docs/en/statusline, the `misses` and `recache_tokens_if_cold` rows). It is a fresh write
+        # of the shorter conversation, not a cold cache, so it is not drawn red. Both halves of the
+        # test are needed: a figure means a real re-cache even while usage reads empty, and a clearing of old tool
+        # results also nulls the figure and can follow a real expiry, but the docs empty current_usage only for a
+        # /compact, so it stays red. A /clear starts a new session, and the same page has prompt_cache absent until a
+        # session's first response, so no cache row is drawn then (read from the docs, not measured).
+        return row("cache", meter(0), "new", dim("next message caches the new conversation · not a miss"), "")
     if isinstance(recache, (int, float)):
         what = f"next message re-caches {tokens(int(recache))}"
     else:
@@ -569,14 +579,25 @@ def write_state(data, now):
 
 # ---------------------------------------------------------------- rows
 
+def awaiting_first_usage(data):
+    """True before the first response and from a /compact until the next request reports usage (current_usage is
+    null, or all zeros so total_input_tokens is 0): the state the context row shows as "updates after the next
+    message", and the cache row, when Claude Code sends no re-cache figure, as a new conversation."""
+    cw = data.get("context_window")
+    if not isinstance(cw, dict):
+        return False
+    used = cw.get("total_input_tokens")
+    return cw.get("current_usage") is None or not isinstance(used, int) or used == 0
+
+
 def context_line(data):
     cw = data.get("context_window")
     if not isinstance(cw, dict):
         return None
-    used = cw.get("total_input_tokens")
     size = cw.get("context_window_size")
     pct = cw.get("used_percentage")
-    if cw.get("current_usage") is None or not isinstance(used, int) or used == 0:
+    used = cw.get("total_input_tokens")
+    if awaiting_first_usage(data):
         return dim("context".ljust(LABEL_W) + "updates after the next message")
 
     threshold = compact_threshold(data)
@@ -1100,6 +1121,11 @@ def agents_line(data, now):
 NOW_MARK = re.compile(r"NOW\b")
 NOW_STALE_S = 30 * 60
 NOW_FALLBACK_W = 110
+# The NOW item's text is cut at this many characters, the "…" included, however wide the terminal is (the "now"
+# label and the stale-plan tail are outside it). The cap was first set to the length of a sample row that read
+# well (106 characters), then raised to 107 so the whole sample shows before the "…": at 106 the "…" took the
+# sample's last character.
+NOW_MAX_CHARS = 107
 PLAN_NAME = re.compile(r"session-([0-9a-f]{8})-(\d{4}-\d{2}-\d{2})\.md")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # C0, DEL and C1 (U+009B is a one-character CSI)
 
@@ -1123,13 +1149,20 @@ def plan_now_item(text):
     return None
 
 
-def now_line(data, now):
-    """`now` row: this session's newest plans/session-<sid8>-<date>.md, its NOW row, and the plan's age
-    when it has not been touched for NOW_STALE_S (a stale plan is named as stale, never shown as now)."""
+def plan_file_now_item(path):
+    """plan_now_item over the plan file at `path`, read the one way both readers read it (the first
+    400,000 characters, undecodable bytes replaced): now_line here and the NOW-row reminder in
+    .claude/hooks/working-plan-reminder.sh, so the two can never disagree about a long plan."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return plan_now_item(fh.read(400_000))
+
+
+def session_plan_path(project, sid8):
+    """This session's newest plans/session-<sid8>-<date>.md under `project`, or None. ONE lookup for both
+    readers: now_line here and the NOW-row reminder in .claude/hooks/working-plan-reminder.sh, so the hook
+    can never nag about a different file than the one the row reads."""
     # sid8 only ever meets PLAN_NAME's hex group by equality, so a non-hex id matches no file;
     # a separate hex check was mutated out with all arms green (2026-11-04) and was removed.
-    sid8 = str(data.get("session_id") or "").lower()[:8]
-    project = (data.get("workspace") or {}).get("project_dir") or data.get("cwd") or ""
     plans = os.path.join(project, "plans")
     try:
         names = [n for n in os.listdir(plans) if (m := PLAN_NAME.fullmatch(n)) and m.group(1) == sid8]
@@ -1140,8 +1173,18 @@ def now_line(data, now):
     path = os.path.join(plans, max(names, key=lambda n: PLAN_NAME.fullmatch(n).group(2)))
     if not os.path.isfile(path):  # a FIFO or dir named like a plan would block open()
         return None
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        item = plan_now_item(fh.read(400_000))
+    return path
+
+
+def now_line(data, now):
+    """`now` row: this session's newest plans/session-<sid8>-<date>.md, its NOW row, and the plan's age
+    when it has not been touched for NOW_STALE_S (a stale plan is named as stale, never shown as now)."""
+    sid8 = str(data.get("session_id") or "").lower()[:8]
+    project = (data.get("workspace") or {}).get("project_dir") or data.get("cwd") or ""
+    path = session_plan_path(project, sid8)
+    if path is None:
+        return None
+    item = plan_file_now_item(path)
     if not item:
         return None
     age = now - os.path.getmtime(path)
@@ -1149,10 +1192,49 @@ def now_line(data, now):
     # refreshes, so it under-fires; it marks a plan nobody has touched, not a mark nobody moved.
     tail = (YELLOW + f" · plan {duration(age)} old" + RESET) if age >= NOW_STALE_S else ""
     cols = term_columns()
-    room = (cols if cols else NOW_FALLBACK_W) - LABEL_W - visible(tail)
+    room = min((cols if cols else NOW_FALLBACK_W) - LABEL_W - visible(tail), NOW_MAX_CHARS)
     if len(item) > room:
         item = item[: max(room - 1, 0)] + "…"
     return dim("now".ljust(LABEL_W)) + item + tail
+
+
+# `model` row: which model the session is using and its effort setting. Claude Code's stdin carries model.id ("claude-opus-5-5"), model.display_name
+# ("Opus") and effort.level (low / medium / high / xhigh / max), the session's own setting; the effort object is
+# absent when the model has no effort setting, and then the row names the model alone.
+MODEL_ID = re.compile(r"claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?")
+MODEL_MAX_CHARS = 60
+# CONTROL plus the Unicode line/paragraph separators and bidi controls, which CONTROL lets through
+MODEL_STRIP = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+
+
+def model_name(model):
+    """A readable name with its version, "Opus 5.5" from id "claude-opus-5-5"; display_name, then the raw id, when
+    the id does not parse. None when there is nothing to show. `model` is stdin's model object."""
+    if not isinstance(model, dict):
+        return None
+    mid = model.get("id") if isinstance(model.get("id"), str) else ""
+    shown = model.get("display_name") if isinstance(model.get("display_name"), str) else ""
+    m = MODEL_ID.fullmatch(canon(mid)) if mid else None
+    if m:
+        family, major, minor = m.groups()
+        name = family.capitalize() + " " + major + (f".{minor}" if minor else "")
+    else:
+        name = shown.strip() or mid.strip()
+    name = MODEL_STRIP.sub("", name).strip()
+    return name or None
+
+
+def model_line(data):
+    name = model_name(data.get("model"))
+    if not name:
+        return None
+    effort = data.get("effort")
+    lvl = effort.get("level") if isinstance(effort, dict) else None
+    lvl = MODEL_STRIP.sub("", lvl).strip() if isinstance(lvl, str) else ""
+    text = name + (f" · effort {lvl}" if lvl else "")
+    if len(text) > MODEL_MAX_CHARS:
+        text = text[: MODEL_MAX_CHARS - 1] + "…"
+    return dim("model".ljust(LABEL_W)) + text
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -1191,20 +1273,22 @@ def layout(left, right):
     return lines
 
 
-def with_now_row(lines, current):
+def with_now_row(lines, current, model=None):
     """The `now` row goes FIRST (it was first shown as the last row and moved to the top); placed after
-    place_right, so the remote marker stays on the cache row."""
-    return [current] + list(lines) if current else list(lines)
+    place_right, so the remote marker stays on the cache row. The `model`
+    row goes directly under it (first when there is no now row): both are full-width text rows outside the two
+    columns, so neither shifts the grid, and the pair reads as what the session is doing and with what."""
+    return [r for r in (current, model) if r] + list(lines)
 
 
-def stack_rows(lines, marker, current, cols):
-    """The marker is placed BEFORE the now row goes on top: placed after, it would land on the now row, or drop to a
-    line of its own when the now row fills the width."""
+def stack_rows(lines, marker, current, cols, model=None):
+    """The marker is placed BEFORE the now and model rows go on top: placed after, it would land on one of them, or
+    drop to a line of its own when the now row fills the width."""
     try:
         lines = place_right(lines, marker, cols)
     except Exception:
         pass
-    return with_now_row(lines, current)
+    return with_now_row(lines, current, model)
 
 
 def main():
@@ -1240,7 +1324,8 @@ def main():
         lines = layout(left, right)
     except Exception:
         lines = [s for s in left + right if s]
-    lines = stack_rows(lines, safe(lambda: remote_marker(data)), safe(lambda: now_line(data, now)), term_columns())
+    lines = stack_rows(lines, safe(lambda: remote_marker(data)), safe(lambda: now_line(data, now)), term_columns(),
+                       safe(lambda: model_line(data)))
     if lines:
         try:  # write UTF-8 whatever the locale says, so a non-UTF-8 LANG cannot raise
             sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8", "replace"))

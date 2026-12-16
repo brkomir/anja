@@ -536,13 +536,28 @@ function isPathScopedText(head) {
   return /^\s*paths\s*:/m.test(head.slice(3, end));
 }
 
+// What BOTH readers hand to isPathScopedText(). It was `.slice(0, 400)` at each site until
+// 2026-12-15, and three rules files (i18n.md, copy.md, migrations.md) close their `paths:`
+// frontmatter past character 400 — so the closing `---` was cut off, the predicate read "unclosed",
+// and the gate counted them as ALWAYS-LOADED on the binding plane and the floor. It now returns the
+// text WHOLE: the predicate finds the closing `---` itself, and any fixed cap only moves the cutoff
+// (2026-12-15). One helper, both sites, so the two readers cannot drift apart;
+// --self-test carries a >400-char fixture and checks that both readers call this helper.
+function frontmatterHead(text) {
+  return text;
+}
+// Self-test fixture for the class above: a YAML-list `paths:` whose closing `---` sits past char 400.
+const LONG_FRONTMATTER_FIXTURE = "---\npaths:\n" +
+  Array.from({ length: 16 }, (_, i) => `  - "src/fixture/long-path-segment-${i}/**/*"\n`).join("") +
+  "---\n\n# X\n";
+
 // ONE SSOT, TWO CONSUMERS (the same discipline GATED_PATHSPEC/classifyBandPath already carry):
 // the WORKTREE reader below and the REF reader `alwaysTotalAt()` must apply the identical predicate,
 // or the gate's level and its delta would be measured on two different definitions of "scoped".
 // --self-test pins them to one function.
 function isPathScoped(file) {
   let head;
-  try { head = readFileSync(file, "utf8").slice(0, 400); } catch { return false; }
+  try { head = frontmatterHead(readFileSync(file, "utf8")); } catch { return false; }
   return isPathScopedText(head);
 }
 
@@ -775,8 +790,8 @@ function alwaysTotalAt(ref) {
     if (!Number.isFinite(size)) continue;
     let head = "";
     try {
-      head = execFileSync("git", ["cat-file", "blob", sha],
-        { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 20 }).slice(0, 400);
+      head = frontmatterHead(execFileSync("git", ["cat-file", "blob", sha],
+        { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 20 }));
     } catch { /* unreadable -> falls through as UNSCOPED, i.e. counted */ }
     if (isPathScopedText(head)) continue;
     total += size;
@@ -1566,6 +1581,9 @@ function selfTest() {
     ["MENTION not USE: `paths:` in prose, no frontmatter", '# X\n\nAdd `paths: ["tests/**"]` frontmatter to scope a rule.\n', false],
     ["MENTION not USE: prose paths: AFTER a closed non-paths frontmatter", "---\nmodified: 2026-08-18\n---\n\nWrite paths: to scope it.\n", false],
     ["unscoped: unclosed frontmatter block", '---\npaths: ["tests/**"]\n\n# X\n', false],
+    // The 2026-12-15 class: a long `paths:` list closes past character 400 (i18n.md 478, copy.md
+    // 424, migrations.md 537). Mutation: put either reader back to `.slice(0, 400)` and this REDs.
+    ["scoped: LONG paths: frontmatter closing past char 400", LONG_FRONTMATTER_FIXTURE, true],
   ];
   const scopeDir = mkdtempSync(join(tmpdir(), "band-scope-"));
   const scopeCases = [];
@@ -1637,6 +1655,15 @@ function selfTest() {
     ["worktree and ref readers share one scoped predicate",
       isPathScopedText('---\npaths: ["tests/**"]\n---\n') === true &&
       isPathScopedText("---\nmodified: 2026-09-21\n---\n") === false],
+    // The helper keeps a frontmatter closing past char 400; the fixture must really close past 400
+    // or this arm proves nothing.
+    ["frontmatterHead() keeps a frontmatter closing past char 400",
+      LONG_FRONTMATTER_FIXTURE.indexOf("\n---", 3) > 400 &&
+      isPathScopedText(frontmatterHead(LONG_FRONTMATTER_FIXTURE)) === true],
+    // Both call sites must route through the helper: reverting ONLY the ref reader (alwaysTotalAt,
+    // which feeds the binding-plane BLOCK on push) to `.slice(0, 400)` reds this arm.
+    ["both readers (worktree isPathScoped, ref alwaysTotalAt) route their head through frontmatterHead()",
+      String(isPathScoped).includes("frontmatterHead(") && String(alwaysTotalAt).includes("frontmatterHead(")],
   ];
   for (const [label, got] of floorCases) {
     if (!got) fail++;
@@ -1678,10 +1705,10 @@ function selfTest() {
     // ⛔ REGRESSION GUARD for the restated-cap defect itself. The defect was a comment restating the injector's
     // per-command cap as a parenthesised literal while the live value had moved on — a second copy
     // of a constant this file does not own. ⚠️ THIS COMMENT DESCRIBES THAT FORM AND MUST NEVER RENDER
-    // IT: the first version of this arm quoted the offending text verbatim and the arm went RED on
-    // its own comment, first run. That is the corpus's own use-vs-mention rule ("in an instrument's
+    // IT: when an earlier draft quoted the offending text verbatim, a RED came on that very
+    // comment, first run. That is the corpus's own use-vs-mention rule ("in an instrument's
     // docs, DESCRIBE a matched form, never render it") arriving as a live RED rather than a warning,
-    // and it is also the proof the predicate discriminates on real text — it went RED on first run,
+    // and it is also the proof the predicate discriminates on real text — that RED came on first run,
     // before any mutation, and the fix was to reword the comment rather than weaken the arm.
     // ⚠️ MEASURED, not reasoned: dropping the backslash from the regex does NOT make this arm RED on
     // its own text (an earlier draft of this comment claimed it did). `/CAP (\d/` is an unterminated

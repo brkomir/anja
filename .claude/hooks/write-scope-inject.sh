@@ -50,6 +50,8 @@ if [ "${1:-}" = "--self-test" ]; then
   R="${CLAUDE_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
   arm "NEW unit test -> names the unit-test rules" \
       "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$R/tests/unit/brand-new-xyz.test.ts\"}}" needle "tests-unit.md"
+  arm "NEW nested component test -> names the copy rules (tests/* covers a subdirectory)" \
+      "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$R/tests/components/brand-new-xyz.test.tsx\"}}" needle "copy.md"
   arm "NEW db service file -> names the supabase rules" \
       "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$R/src/db/brand-new-xyz.ts\"}}" needle "supabase.md"
   # ⛔ THE EXISTENCE ARM IS THE LOAD-BEARING ONE: without it this fires on every edit in the fleet.
@@ -154,6 +156,16 @@ try:
                 out.append(re.escape(g[i])); i += 1
         return re.compile("^" + "".join(out) + "$")
 
+    # The harness hands `paths:` to a gitignore-style matcher (probe 2026-12-05):
+    # `X/*` also covers everything under a matched directory, and `!` excludes. So test the file AND
+    # each ancestor directory, then drop any `!` hit, or a nested new test misses the `tests/*` rules.
+    def matches(globs, rel):
+        parts = rel.split("/")
+        cands = ["/".join(parts[:k]) for k in range(1, len(parts) + 1)]
+        pos = [to_re(g) for g in globs if not g.startswith("!")]
+        neg = [to_re(g[1:]) for g in globs if g.startswith("!")]
+        return any(r.match(c) for r in pos for c in cands) and not any(r.match(c) for r in neg for c in cands)
+
     hits = []
     for path in sorted(glob.glob(os.path.join(root, ".claude", "rules", "*.md"))):
         try:
@@ -165,7 +177,7 @@ try:
         if not m:
             continue
         globs = re.findall(r'"([^"]+)"', m.group(1))
-        if any(to_re(g).match(rel) for g in globs):
+        if matches(globs, rel):
             # The file's own first `# ` heading is its self-description — never a restated one.
             h = re.search(r'^#\s+(.+)$', head, re.M)
             hits.append((os.path.basename(path), (h.group(1).strip() if h else "")[:70]))

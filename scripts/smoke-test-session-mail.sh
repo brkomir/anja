@@ -209,24 +209,58 @@ unset FF_STATE_DIR; rm -rf "$PD_STATE"
 
 # 8d-ii. mail-send names a recipient whose LISTENER is not running (2026-11-08; the listener's idle stop is by design,
 # and on 2026-10-30 a relayed build request sat unread ~2.5 h behind a stopped
-# listener). Isolated FF_STATE_DIR; the pid file is the instrument session-start.sh reads (`kill -0`), so a
-# stale pid reads dead. Controls: a live pid (this shell), STANDBY winning, and a broadcast.
+# listener). Isolated FF_STATE_DIR; the pid file plus `ps -o command=` is the instrument session-start.sh
+# reads, so a stale pid reads dead and so does a RECYCLED pid (a live process that is not a mail-listen).
+# Controls: a live process whose argv names mail-listen, STANDBY and EXITED winning, and a broadcast.
+# (The first control was the suite's own shell, which pinned the defect; a review found it.)
 clear_mail
 LL_STATE="$(mktemp -d)"; export FF_STATE_DIR="$LL_STATE"
 oll1=$(msend deadbeef0000ff cccc3333 "s")
-echo "$oll1" | grep -q "is not listening" && ok "(8d-ii-1) no listener pid file → mail-send says the recipient is not listening" || no "(8d-ii-1) dead-listener notice missing: $oll1"
-echo "$$" > "$LL_STATE/mail-listen-cccc3333.pid"
+{ echo "$oll1" | grep -q "is not listening (no listener pid file" && echo "$oll1" | grep -q "/pre-compact took it down"; } && ok "(8d-ii-1) no listener pid file → mail-send says the recipient is not listening, naming the missing file and /pre-compact's disarm among the causes" || no "(8d-ii-1) dead-listener notice missing or without the /pre-compact cause: $oll1"
+python3 -c 'import time; time.sleep(30)' mail-listen & _ll_live=$!  # one process: a bash -c parent leaves its sleep orphaned on the suite's stdout for 30 s
+echo "$_ll_live" > "$LL_STATE/mail-listen-cccc3333.pid"
 oll2=$(msend deadbeef0000ff cccc3333 "s")
-echo "$oll2" | grep -q "is not listening" && no "(8d-ii-2) a LIVE listener pid (this shell) read as not listening: $oll2" || ok "(8d-ii-2) a live listener pid → no notice (control)"
+kill "$_ll_live" 2>/dev/null; wait "$_ll_live" 2>/dev/null
+echo "$oll2" | grep -q "is not listening" && no "(8d-ii-2) a LIVE mail-listen pid read as not listening: $oll2" || ok "(8d-ii-2) a live pid whose argv names mail-listen → no notice (control)"
+sleep 30 & _ll_other=$!
+echo "$_ll_other" > "$LL_STATE/mail-listen-cccc3333.pid"
+oll2b=$(msend deadbeef0000ff cccc3333 "s")
+kill "$_ll_other" 2>/dev/null; wait "$_ll_other" 2>/dev/null
+echo "$oll2b" | grep -q "is not listening" && ok "(8d-ii-2b) a live pid that is not a mail-listen (a recycled pid) reads not listening" || no "(8d-ii-2b) recycled pid read as a listener: $oll2b"
+echo "1" > "$LL_STATE/mail-listen-cccc3333.pid"
+oll2c=$(msend deadbeef0000ff cccc3333 "s")
+echo "$oll2c" | grep -q "is not listening" && ok "(8d-ii-2c) a pid we may not signal (EPERM, pid 1) that is not a mail-listen reads not listening" || no "(8d-ii-2c) EPERM pid read as a listener: $oll2c"
+echo "99999999999999999999" > "$LL_STATE/mail-listen-cccc3333.pid"
+oll2d=$(msend deadbeef0000ff cccc3333 "s"); rcll2d=$?
+{ [ "$rcll2d" = 0 ] && echo "$oll2d" | grep -q "Sent to" && echo "$oll2d" | grep -q "is not listening"; } && ok "(8d-ii-2d) an out-of-range pid does not fail a send that landed (rc 0, ack and notice printed)" || no "(8d-ii-2d) out-of-range pid (rc=$rcll2d): $oll2d"
+# 8d-ii-2e: the advisory's fault fence itself (no real input reaches it, so 2d alone cannot red its removal).
+# An in-process fault inside the advisory, after the mail is in the store: the send still returns 0 with its ack.
+SMOKE_BODY="$BODY" python3 - > "$SCRATCH/8d-ii-2e.out" 2>&1 <<'PY'
+import importlib.util, sys, os
+spec = importlib.util.spec_from_file_location('sm', 'scripts/session-manifest.py')
+sm = importlib.util.module_from_spec(spec); spec.loader.exec_module(sm)
+def boom(_sid): raise RuntimeError('advisory fault')
+sm.listener_live = boom   # any fault inside the advisory, after the mail is in the store
+os.environ['CLAUDE_CODE_SESSION_ID'] = 'deadbeef0000ff'
+sys.argv = ['sm', 'mail-send', '--to', 'cccc3333', '--subject', 's', '--body-file', os.environ['SMOKE_BODY']]
+print(f'RC={sm.main()}')
+PY
+oll2e=$(cat "$SCRATCH/8d-ii-2e.out")
+{ echo "$oll2e" | grep -q "Sent to" && echo "$oll2e" | grep -q "^RC=0$" && echo "$oll2e" | grep -q "advisory skipped: RuntimeError"; } && ok "(8d-ii-2e) a fault inside the recipient-state advisory leaves a landed send at rc 0 with its ack and says the advisory was skipped" || no "(8d-ii-2e) advisory fault changed the send's outcome: $oll2e"
 if kill -0 999999 2>/dev/null; then no "(8d-ii-3) fixture pid 999999 is alive on this box; arm void"; else
   echo "999999" > "$LL_STATE/mail-listen-cccc3333.pid"
+  touch -t "$(date -v-31M +%Y%m%d%H%M.%S 2>/dev/null || date -d '31 minutes ago' +%Y%m%d%H%M.%S)" "$LL_STATE/mail-listen-cccc3333.pid"
   oll3=$(msend deadbeef0000ff cccc3333 "s")
-  echo "$oll3" | grep -q "is not listening" && ok "(8d-ii-3) a stale pid file (dead pid) reads not listening" || no "(8d-ii-3) stale pid read as live: $oll3"
+  echo "$oll3" | grep -q "is not listening (last armed 31 min ago" && ok "(8d-ii-3) a stale pid file (dead pid) reads not listening, with its arm age" || no "(8d-ii-3) stale pid read as live, or no arm age: $oll3"
 fi
 printf '%s x\n' "$(date +%s)" > "$LL_STATE/session-standby-cccc3333"
 oll4=$(msend deadbeef0000ff cccc3333 "s")
 { echo "$oll4" | grep -q "STANDBY" && ! echo "$oll4" | grep -q "is not listening"; } && ok "(8d-ii-4) a parked recipient gets the STANDBY line only (the owner's park outranks the dead-listener line)" || no "(8d-ii-4) STANDBY recipient notice wrong: $oll4"
 rm -f "$LL_STATE/session-standby-cccc3333"
+: > "$LL_STATE/session-finished-cccc3333"
+oll6=$(msend deadbeef0000ff cccc3333 "s")
+{ echo "$oll6" | grep -q "has EXITED" && ! echo "$oll6" | grep -q "is not listening"; } && ok "(8d-ii-6) an EXITED recipient gets the EXITED line only (SessionEnd removes the pid file, the commonest overlap)" || no "(8d-ii-6) EXITED recipient notice wrong: $oll6"
+rm -f "$LL_STATE/session-finished-cccc3333"
 oll5=$(msend deadbeef0000ff all "s")
 echo "$oll5" | grep -q "is not listening" && no "(8d-ii-5) a broadcast got a per-recipient listener notice: $oll5" || ok "(8d-ii-5) a broadcast carries no per-recipient listener notice (control)"
 unset FF_STATE_DIR; rm -rf "$LL_STATE"

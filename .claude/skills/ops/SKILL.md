@@ -1,6 +1,7 @@
 ---
 name: ops
-description: Show the current status of all technical entry points (webhooks, crons, API routes) in the ops register. Use when asking what operational surfaces still need audits. Companion to /flows for backend/ops surfaces.
+anja: reads
+description: Show the audit status of every backend entry point (webhooks, crons, async jobs, public API, embed routes) in the ops register, the project tracker of their expert-panel audits. Use when asking which webhooks, crons or API routes still need an audit, or which to audit next. Companion to /flows (user journeys).
 ---
 
 # Ops Register Status

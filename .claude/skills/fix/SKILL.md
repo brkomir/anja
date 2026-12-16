@@ -1,6 +1,7 @@
 ---
 name: fix
-description: Fix code issues — audit findings, bugs, regressions, or any targeted code fix. Use when you have a specific finding or bug to resolve and want the orchestrator to plan the fix + run appropriate tests.
+anja: writes
+description: Fix code issues — audit findings (an /expert-review panel's P1/P2 items), bugs, regressions, a red CI run or test suite, or any targeted code fix. Use when you have a specific finding, bug, red CI run or red suite to resolve and want the fix planned where needed and covered by tests; a new feature, or a change split across several specialist agents, is /agent-work.
 ---
 
 # Fix Command

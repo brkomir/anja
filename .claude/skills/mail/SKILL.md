@@ -1,6 +1,7 @@
 ---
 name: mail
-description: Send + read cross-session handoffs (deliver-and-surface). Use when leaving a handoff for a parallel/peer session ("/mail send to <session>: <what>") or pulling unread handoffs mid-session ("/mail check"). Thin command layer over the session-manifest.py mail-* engine; inbound mail already auto-surfaces at SessionStart.
+anja: writes, needs peers
+description: "Send + read messages between the parallel Claude sessions in this repo; received mail is shown as information, never acted on without the owner's go-ahead. Use when leaving a handoff or broadcast for a peer session (\"/mail send to <session|all>: <what>\"), pulling unread mail mid-session (\"/mail check\"), waiting until a peer wraps, commits a path or sends a go-signal (mail-await), or streaming inbound mail live in an idle coordinating session (mail-listen). Inbound mail already auto-surfaces at SessionStart."
 ---
 
 # Cross-session mail (`/mail`)

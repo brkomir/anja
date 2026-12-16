@@ -1004,7 +1004,7 @@ distillation edit itself is never blocked. Escape: SKIP_MEMORY_RATCHET=1"
   if [ "$proj_bytes" -ge "$RATCHET_WARN_BYTES" ]; then
     printf '%s WARNED %s %s cur=%s proj=%s\n' "$RTS" "$TOOL" "$FILE_PATH" "$cur_bytes" "$proj_bytes" >> "$RLOG_DIR/$RATCHET_LOG" 2>/dev/null || true
     echo "" >&2
-    echo "ℹ️  skill-MEMORY ratchet: $FILE_PATH would be ~$proj_bytes bytes (warn $RATCHET_WARN_BYTES; BLOCK past $RATCHET_BLOCK_BYTES — the 25k-token read cap, not the 256KB byte cap). Headroom shrinking: past the ceiling this expert reads only a PREFIX of its own memory and is not told. Distil now — node scripts/memory-tier-split.mjs ${skill}" >&2
+    echo "ℹ️  skill-MEMORY ratchet: $FILE_PATH would be ~$proj_bytes bytes (now $cur_bytes B; warn $RATCHET_WARN_BYTES; BLOCK past $RATCHET_BLOCK_BYTES — the 25k-token read cap, not the 256KB byte cap). Headroom shrinking: past the ceiling this expert reads only a PREFIX of its own memory and is not told. Distil now — node scripts/memory-tier-split.mjs ${skill}" >&2
     echo "" >&2
   fi
   exit 0
@@ -1046,7 +1046,7 @@ if [ "$proj_bytes" -ge "$WARN_BYTES" ] && [ "$proj_bytes" -gt "$cur_bytes" ]; th
   mkdir -p "$ROOT/.claude/logs" 2>/dev/null || true
   { printf '%s WARNED %s %s cur=%s proj=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TOOL" "$FILE_PATH" "$cur_bytes" "$proj_bytes" >> "$ROOT/.claude/logs/$WLOG"; } 2>/dev/null || true
   echo "" >&2
-  echo "ℹ️  MEMORY budget: $FILE_PATH would be ~$proj_bytes bytes (warn 18KB; gate 24985 B; harness cliff ~24.4 KiB of chars). Headroom shrinking — keep topical pointers in MEMORY-INDEX.md (cold), not here." >&2
+  echo "ℹ️  MEMORY budget: $FILE_PATH would be ~$proj_bytes bytes (now $cur_bytes B; warn 18KB; gate 24985 B; harness cliff ~24.4 KiB of chars). Headroom shrinking — keep topical pointers in MEMORY-INDEX.md (cold), not here." >&2
   emit_candidates "$FILE_PATH"
   echo "" >&2
 fi

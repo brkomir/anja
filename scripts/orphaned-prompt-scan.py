@@ -213,6 +213,33 @@ def turn_kind(rec):
     return "other"
 
 
+def owner_record_counts(recs):
+    """-> (typed, commands): owner prompts on OWNER_SOURCES, and typed slash-command records.
+
+    Both are the owner speaking. A slash command has never carried a promptSource (every Claude
+    Code version 2.1.309 to 2.1.321, measured 2026-11-09 over 11 transcripts: 335 owner slash
+    records, 0 with the field), so a count of promptSource records alone reads ZERO on a session
+    whose owner typed only slash commands — which is how a /doctor + /wrap session on 2.1.321
+    was misread as "2.1.321 dropped promptSource"."""
+    typed = sum(1 for _, r in recs if r.get("type") == "user" and r.get("promptSource") in OWNER_SOURCES)
+    commands = sum(1 for _, r in recs if turn_kind(r) == "command")
+    return typed, commands
+
+
+def zero_owner_failure(n_records, typed, commands, turns):
+    """The instrument-failure message when a turn ran but no owner record started it, else None.
+
+    `turns` counts non-sidechain assistant and non-meta user records. With neither there is nothing
+    to orphan and no field to have moved: a session opened and
+    closed, or one holding only local commands (/model, /context, a `system` record), is not a moved
+    record shape (44 of the 46 zero-owner transcripts at 2026-11-09; the other 2 are sdk runs)."""
+    if typed or commands or not turns:
+        return None
+    return (f"INSTRUMENT FAILURE: zero owner records in {n_records} records — no typed prompt on "
+            f"{', '.join(sorted(OWNER_SOURCES))} and no slash command; the record shape may have "
+            "changed upstream")
+
+
 def unrun_skill_commands(recs):
     """-> (rows, scanned). rows are [(line, ts, uuid, text, CMD_SOURCE)], find_orphans' row shape.
 
@@ -557,6 +584,61 @@ def self_test():
     print(f"  arm 16 (parity with the residue scan's turn_kind, {len(parity_recs)} records): mismatches={diff16} want=[]")
     ok &= diff16 == []
 
+    # arm 17 — a session whose owner typed ONLY slash commands is not an instrument failure. A slash
+    # command carries no promptSource on any version, so a promptSource-only count read 0 here and
+    # the tool told a /doctor + /wrap session that the field had been renamed (2026-11-09).
+    # Control: a transcript with no owner record at all still fails, so the arm cannot pass by the
+    # check simply never firing.
+    slash_only = skill_fixture(True, typed=False)
+    t17, c17 = owner_record_counts(slash_only)
+    f17 = zero_owner_failure(len(slash_only), t17, c17, 1)
+    no_owner = [(1, {"type": "assistant", "uuid": "z-a", "message": {"role": "assistant", "content": "x"}}),
+                (2, {"type": "user", "promptSource": "system", "uuid": "z-s", "message": {"content": "note"}})]
+    t17c, c17c = owner_record_counts(no_owner)
+    f17c = zero_owner_failure(len(no_owner), t17c, c17c, 1)
+    t17t, c17t = owner_record_counts(FIXTURE)  # typed prompts, no slash command
+    f17t = zero_owner_failure(len(FIXTURE), t17t, c17t, 1)
+    f17n = zero_owner_failure(2, 0, 0, 0)  # no turn at all: a local-command-only session
+    print(f"  arm 17 (slash-only owner is not an instrument failure): typed={t17} commands={c17} "
+          f"failure={f17 is not None} want typed=0 commands=1 failure=False · "
+          f"control (no owner record) failure={f17c is not None} want True")
+    ok &= (t17, c17, f17) == (0, 1, None) and f17c is not None
+    print(f"  arm 17b (typed-only is not a failure; a no-turn session is not one): typed={t17t} "
+          f"commands={c17t} failure={f17t is not None} want 3/0/False · no-turn failure={f17n is not None} want False")
+    ok &= (t17t, c17t, f17t, f17n) == (3, 0, None, None)
+
+    # arm 18 — the main() wire, which no arm above reaches: passing 0 for commands at the call site
+    # re-creates the founding bug, and a main() that ignores the failure hides it, both with arms 17
+    # and 17b green. Runs main() over transcripts written to a temp PROJ: slash-only -> rc 0; an owner
+    # who spoke only mid-turn (a queued_command attachment inside a machine-started turn) -> rc 0;
+    # a turn with no owner record -> rc 1.
+    import contextlib, io, json, tempfile
+    global PROJ
+    midturn_only = [
+        (1, {"type": "user", "turnOrigin": "task_notification", "promptSource": "system", "uuid": "m-tn",
+             "timestamp": "T1", "message": {"role": "user", "content": "<task-notification>x</task-notification>"}}),
+        (2, {"type": "attachment", "uuid": "m-att", "parentUuid": "m-tn", "timestamp": "T1",
+             "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+                            "prompt": "placeholder owner words"}}),
+        (3, {"type": "assistant", "uuid": "m-a", "parentUuid": "m-att", "timestamp": "T1",
+             "message": {"role": "assistant", "content": [{"type": "text", "text": "reply"}]}}),
+    ]
+    rc18, saved = {}, (PROJ, sys.argv)
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            PROJ = tmp
+            for name, fixture in (("slash", slash_only), ("midturn", midturn_only), ("noowner", no_owner)):
+                with open(os.path.join(tmp, f"{name}.jsonl"), "w") as fh:
+                    fh.write("".join(json.dumps(r) + "\n" for _, r in fixture))
+                sys.argv = ["orphaned-prompt-scan.py", "--sid", name]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc18[name] = main()
+        finally:
+            PROJ, sys.argv = saved
+    want18 = {"slash": 0, "midturn": 0, "noowner": 1}
+    print(f"  arm 18 (main() wire over temp transcripts): got={rc18} want={want18}")
+    ok &= rc18 == want18
+
     print("SELF-TEST:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -585,16 +667,20 @@ def main():
         print("INSTRUMENT FAILURE: transcript parsed to zero records", file=sys.stderr)
         return 1
 
-    typed = sum(1 for _, r in recs
-                if r.get("type") == "user" and r.get("promptSource") in OWNER_SOURCES)
-    if typed == 0:
-        print(f"INSTRUMENT FAILURE: zero typed owner prompts in {len(recs)} records — "
-              "the promptSource field may have been renamed upstream", file=sys.stderr)
+    typed, n_cmd_recs = owner_record_counts(recs)
+    # a turn, or any non-meta user record: either means the session did something to scan, so a
+    # renamed field still fails loud; a local-command-only or opened-and-closed session has neither
+    turns = sum(1 for _, r in recs if (r.get("type") == "assistant" and not r.get("isSidechain"))
+                or (r.get("type") == "user" and not r.get("isMeta")))
+    # an owner message typed while a turn ran is a queued_command attachment, never a user record:
+    # it is owner speech too, so a session whose only owner words arrived that way is not a failure
+    failure = zero_owner_failure(len(recs), typed + len(midturn_owner_attachments(recs)), n_cmd_recs, turns)
+    if failure:
+        print(failure, file=sys.stderr)
         return 1
 
     orphans = find_orphans(recs)
     n_cmds = unrun_skill_commands(recs)[1]
-    n_cmd_recs = sum(1 for _, r in recs if turn_kind(r) == "command")
     print(f"orphaned-prompt-scan: {len(recs)} records, {typed} owner prompt(s) scanned "
           f"(sources: {', '.join(sorted(OWNER_SOURCES))}) · {n_cmds} of {n_cmd_recs} slash "
           "command record(s) delivered a skill body and were scanned")

@@ -5,7 +5,7 @@ type: docs
 audience: A developer with basic Claude Code familiarity who wants the system shape (not every command). Also future-self needing fast reorientation.
 companion: architecture.md (full reference) · state.md (current health + failure modes).
 note: Conceptual overview. Counts are approximate — exact, filesystem-verified counts live in architecture.md Appendix B. Keep the story-chapters QUALITATIVE (the gist, not exact line-refs/counts) — the precise traces of Stories II and III live in the system's internal records (tracker rows, process logs, the lesson corpus; Story II's also in architecture.md), Story I is told as a pattern and cites none, and nothing mechanical guards prose-drift, so re-verify Stories II and III against their sources on any content pass. Refreshed on major architectural change.
-last-reviewed: 2026-11-08
+last-reviewed: 2026-11-17
 ---
 
 # This System — Architecture Overview
@@ -78,6 +78,7 @@ Five sentences, then the picture:
                           │  the .claude/ configuration splits sharply by load cost:        │
                           │                                                                 │
                           │   ALWAYS LOADED (every turn, kept small)   ON DEMAND (on invoke) │
+                          │   • CLAUDE.md + AGENTS.md                                        │
                           │   • 3 resident rules (+16 path-scoped)     • ~120 skill specs    │
                           │   • a trigger-index ("if about to X,       • ~60 agents          │
                           │     do Y first")  ≈ project MEMORY.md      • slash-command flows  │
@@ -130,7 +131,7 @@ This is the single most important design decision in the system.
 
 There are ~120 skills. Loading all of them into every conversation would be enormously expensive (tokens, latency) and would drown the actual task in irrelevant context. So the system splits sharply:
 
-- **Always loaded** (the session baseline): the three unscoped coding-rule files, the *index* of project memory (one line per memory, not the contents — it carries the trigger-index rows), and, for the main session only, the orchestrator plane (`orchestrator/conventions.md`, `session-doctrine.md`) — delivered at SessionStart, or placed in the system prompt when the session is launched through `scripts/claude-main.sh` (since 2026-10-07, so it is cache-shareable). The former `active-recall.md` trigger-index and the behavioral anti-pattern catalog are parked — scoped to the rules archive since 2026-09-07.
+- **Always loaded** (the session baseline): `CLAUDE.md` (with the `AGENTS.md` it imports), the three unscoped coding-rule files, the *index* of project memory (one line per memory, not the contents — it carries the trigger-index rows), and, for the main session only, the orchestrator plane (`orchestrator/conventions.md`, `session-doctrine.md`) — delivered at SessionStart, or placed in the system prompt when the session is launched through `scripts/claude-main.sh` (since 2026-10-07, so it is cache-shareable). The former `active-recall.md` trigger-index and the behavioral anti-pattern catalog are parked — scoped to the rules archive since 2026-09-07.
 - **On demand** (only when invoked): the full skill specs, the per-skill memories, the agents, the deep reference docs.
 
 Everything in the always-loaded layer is a tax on *every* turn, so the budget is treated as scarce — and it is literally byte-capped: the harness loads always-on files up to a fixed limit (the first **200 lines or 25 KB** of the project index, whichever comes first — vendor, `code.claude.com/docs/en/memory` § How it works; the repo's gate is `CAP_BYTES` + `CAP_LINES` in `check-memory-budget.sh`, and it is the 200-*character* pointer length that is aspirational, not the line limit) and truncates the tail with a banner that names the size and the limit but not which rows were lost. When something must always fire, it earns its way in; otherwise it lives behind an invocation.
@@ -250,7 +251,7 @@ That many distinct-session recurrences is the threshold. The pattern is codified
 
 > **The promotion ladder.** `incident → memory → always-loaded rule → hook`. Each rung is an *evidence threshold*, not a feeling. The move up is "how many times has the weaker tier failed?" — not "how important does this seem?" You don't jump straight to a hook; you earn it.
 
-The hook ships **warn-mode** first — surfacing without blocking — to measure false positives, because a hard block with an unknown error rate teaches developers to work around it, which is worse than no hook. Clean window → it promotes to hard-block. A push that adds a button or link carrying `hover:` and no `focus-visible:` is now refused. Not inadvisable — blocked. And the block is itself guarded: a CI job re-runs the hook layer's own smoke tests on every push, so a silently-broken gate — the worse-than-no-hook failure mode — is caught downstream rather than trusted.
+The hook ships **warn-mode** first — surfacing without blocking — to measure false positives, because a hard block with an unknown error rate teaches developers to work around it, which is worse than no hook. Clean window → it promotes to hard-block. A push that adds a button or link carrying `hover:` and no `focus-visible:` is now refused. Not inadvisable — blocked. And the block is itself guarded: the hook layer's own smoke tests run in the local pre-push gate on any push that touches the hook layer, and in CI, as a warning that does not gate the merge, on every promote to production, so a silently-broken gate — the worse-than-no-hook failure mode — is caught downstream rather than trusted.
 
 > **Capture → Curate → Enforce.** Capture (the audit logged it), Curate (the recurrences crossed the threshold), Enforce (rule + hook). The frame's value is diagnostic: when something breaks, ask *which layer failed?* — a signal nobody logged is a Capture gap; logged-but-never-promoted is Curate; a rule that exists but doesn't fire is Enforce. Most botched fixes are *wrong-layer* fixes (writing another memory note for what is really an enforcement gap — the note gets forgotten too). Naming the layer is half the fix.
 
@@ -268,7 +269,7 @@ One story, four mechanisms. Half a dozen incidents, one hard block — and audit
 
 On a normal morning there are three sessions open against this repository: one auditing a flow, one building a feature, one closing out with `/wrap`. None of them knows, at the language level, that the others exist. They share one git working tree — and a working tree has no locks — plus the same git index and the same always-loaded memory files every session reads at startup.
 
-This is the setup for clobbering. Two sessions stage files, one commits, and a bare `git commit -m` absorbs the entire shared index — including the other's half-finished work. The first defense is a discipline, not a mechanism: never `git add -A`, never `git stash`, list explicit paths, and commit through `scripts/safe-commit.sh`, which refuses a commit whose staged set differs from the files this session declared (a bare `git commit -o <paths>` is the older, weaker form). A warn-mode hook flags the dangerous forms; the rules are always loaded. That stops one session overwriting another's *files*.
+This is the setup for clobbering. Two sessions stage files, one commits, and a bare `git commit -m` absorbs the entire shared index — including the other's half-finished work. The first defense is a discipline, not a mechanism: never `git add -A`, never `git stash`, list explicit paths, and commit through `scripts/safe-commit.sh`, which refuses a commit whose staged set differs from the files this session declared (a bare `git commit -o <paths>` is the older, weaker form). A warn-mode hook flags the dangerous forms, and the commit doctrine that states these rules arrives on the session's first commit-shaped command (§4). That stops one session overwriting another's *files*.
 
 It does not stop a subtler collision: two sessions reaching contradictory *decisions* about the same surface. For that there is a capture-time layer.
 

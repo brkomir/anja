@@ -41,8 +41,15 @@ const DISPOSITIONED = new Set([
   // the audit_ids your disposition record covers, one string per line
 ]);
 
-/** Flagged audit_ids the disposition set does NOT cover — the computed replacement for a prose claim. */
-export const undispositioned = (ids, covered = DISPOSITIONED) => ids.filter((id) => !covered.has(id));
+// Below-floor closes the owner accepted one by one, each with the owner's words (the "explicit owner pick
+// with a logged reason" that audit-sizing-floor.mjs's verdict names). Not in the disposition set: no re-audit owed.
+const OWNER_ACCEPTED_BELOW_FLOOR = new Map([
+  // ["<audit_id>", "<the acceptance and its reason, in one line>"], one entry per accepted close
+]);
+
+/** Flagged audit_ids that neither the disposition set nor an owner acceptance covers — the computed replacement for a prose claim. */
+export const undispositioned = (ids, covered = DISPOSITIONED, accepted = OWNER_ACCEPTED_BELOW_FLOOR) =>
+  ids.filter((id) => !covered.has(id) && !accepted.has(id));
 
 /**
  * audit_ids retired by a later re-audit. FORWARD-ONLY: the NEW row
@@ -243,14 +250,20 @@ function selfTest() {
   // computed delta rather than the prose sentence it replaced. Gut `undispositioned` to `() => []`
   // and B alone flips RED — A passes under both hypotheses and proves nothing on its own.
   const COVERED = new Set(["covered-audit-a", "covered-audit-b"]);
+  const ACCEPTED = new Map([["accepted-draft-2.6-panel", "accepted as it stands"]]);
   const covered = [...COVERED];
   const withNew = [...covered, "brand-new-undersized-2026-09-01"];
   const deltaCases = [
     ["all-covered flagged set yields no escalation (control, NOT discriminating)", covered, 0],
     ["DISCRIMINATING: a NEW undersized close is not absorbed by the covered set", withNew, 1],
+    // OWNER_ACCEPTED_BELOW_FLOOR: drop its clause from undispositioned() and the first flips 0 -> 1;
+    // widen its match past the exact id (a prefix, a draft family) and the second flips 1 -> 0.
+    ["DISCRIMINATING: an owner-accepted below-floor close is not escalated", ["accepted-draft-2.6-panel"], 0],
+    ["DISCRIMINATING: the owner acceptance is exact-id — a sibling draft's panel is not absorbed",
+      ["accepted-draft-2.6-panel", "accepted-draft-2.13-panel"], 1],
   ];
   for (const [label, ids, expect] of deltaCases) {
-    const got = undispositioned(ids, COVERED).length;
+    const got = undispositioned(ids, COVERED, ACCEPTED).length;
     const ok = got === expect;
     if (!ok) fail++;
     console.log(`  [${ok ? "PASS" : "FAIL"}] ${label} -> ${got} (expect ${expect})`);
@@ -319,10 +332,13 @@ if (isMainModule(import.meta.url)) {
     const uncovered = undispositioned(flaggedIds);
     console.log("  ↪ DISPOSITION: the disposition record closes the audits it covers — no re-audit is owed for them; a flag left here stays by design.");
     console.log("     The disposition record holds the per-panel ruling — read it there, never from this line.");
+    for (const id of flaggedIds.filter((i) => OWNER_ACCEPTED_BELOW_FLOOR.has(i))) {
+      console.log(`     ↪ ${id}: owner-accepted below the floor, not a disposition-set item — ${OWNER_ACCEPTED_BELOW_FLOOR.get(id)}`);
+    }
     if (uncovered.length) {
-      console.log(`  ⛔ UNDISPOSITIONED (${uncovered.length}) — flagged here but NOT covered by the disposition set, escalate: ${uncovered.join(", ")}`);
+      console.log(`  ⛔ UNDISPOSITIONED (${uncovered.length}) — flagged here but covered by neither the disposition set nor an owner acceptance, escalate: ${uncovered.join(", ")}`);
     } else {
-      console.log(`     ✓ all ${flaggedIds.length} flagged audits are covered by the disposition set (computed, not asserted).`);
+      console.log(`     ✓ all ${flaggedIds.length} flagged audits are covered by the disposition set or an owner acceptance (computed, not asserted).`);
     }
   }
   process.exit(undersized > 0 ? 1 : 0);

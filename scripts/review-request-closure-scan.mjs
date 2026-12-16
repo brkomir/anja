@@ -160,7 +160,33 @@ const SHA = /\b[0-9a-f]{7,12}\b/g;
 // `review[- ]request` (hyphen tolerated): the typed `signal: review-request` subject form
 // was INVISIBLE here — the space-only literal missed it, and a real money-touching arm
 // (2026-08-25) was never enumerated by this predicate.
-const ASKS = /--code|review[- ]request(ed)?|refute mandate|please review|re-review/i;
+// A fold-verify REQUEST (2026-11-13):
+// "FOLD-VERIFY REQUEST <sha>", "fold-verify request: <sha>", "FOLD-VERIFY <sha> (...)". Its subject
+// carries "FOLD-VERIF", which BROADCAST_VERDICT_RE reads as a verdict, so the direct leg of
+// parseMailDir dropped it before ASKS ever saw it; and ASKS had no word for it either. Both
+// holes are closed with this pattern, read through isFoldVerifyRequest below: 28 fold-verify requests to a review hub
+// (2026-11-12T09:52Z to 2026-11-13T04:23Z, the store re-read) were invisible, and the
+// hub reported an empty queue over one that sat 3 h 47 min. `verify\b` keeps a peer's
+// "FOLD-VERIFIED" verdict out, since VERIFIED continues the word.
+// Read on the SUBJECT only, and never after "no " (a ledger note says "no fold-verify asked"):
+// the body-wide ASKS read would admit every mail that merely mentions a fold-verify.
+export const FOLD_VERIFY_REQUEST_RE = /(?<!\bno )\bfold[- ]verify\b/i;
+// The word alone is not a request: the hub's own verdict subject is "VERDICT fold-verify <sha>: …"
+// or "FOLD-VERIFY <sha> CHANGES-REQUESTED … FOLD-VERIFIED", and an ACK names the fold-verify it
+// queued. On a seat that RECEIVES those, the bare word read 21 of 21 as requests (14 rows OPEN on
+// two seats). A request is the word with NO other verdict word left once the stem and a
+// "your/the … verdict" reference are removed, and not an ACK or a ledger note.
+const VERDICT_REF = /\b(?:your|the|my|his|their|a)\s+(?:[0-9a-f]{7,12}\s+)?(?:verdicts?|CHANGES-REQUESTED|APPROVED)\b/gi;
+export function isFoldVerifyRequest(subject) {
+  const s = subject || "";
+  const residueIsVerdict = BROADCAST_VERDICT_RE.test(s.replace(/\bfold[- ]verif\w*/gi, " ").replace(VERDICT_REF, " "));
+  // Other spellings of a fold handed back to its reviewer (14 in the store, all answered by then);
+  // held to the same verdict-residue test, and "for your info/ledger/records" is a note, not an ask.
+  if (/^\s*(?:(?:FOLD|ANSWER COMMIT)\s+[0-9a-f]{7,12}\b[^:;]*?\bfor your\b(?!\s+(?:info|information|ledger|records?)\b)|ADDENDUM to the\b(?!\s+(?:[0-9a-f]{7,12}\s+)?(?:verdicts?|CHANGES-REQUESTED|APPROVED)\b)|AUDIT request\b)/i.test(s) && !/\bno new request\b/i.test(s)) return !residueIsVerdict;
+  if (!FOLD_VERIFY_REQUEST_RE.test(s) || /^\s*(?:re:?\s*)?(?:ACK|LEDGER|FOR THE LEDGER)\b/i.test(s)) return false;
+  return !residueIsVerdict;
+}
+export const ASKS = /--code|review[- ]request(ed)?|refute mandate|please review|re-review/i;
 // A verdict ANSWERS. Also broad, and it does not need to be well-formed: any
 // outbound mail naming the SHA in a dispositional way counts as having answered.
 // ⛔ KNOWN LIMIT, MEASURED 2026-08-09, AND IT FAILS IN THE UNDER-REPORTING DIRECTION.
@@ -687,8 +713,9 @@ export const BROADCAST_REQUEST_RE = /--code\s+(?:request|review|[0-9a-f]{7,12}\b
 // request inbox and all 6 are non-requests (two `re FOLD VERIFIED` replies, an ACK, a STOP, a
 // NEITHER-WORD closure, a peer's own fold-verify). ⚠️ RESIDUAL + TRIGGER: a subject that is
 // fold-verify-shaped AND a genuine ask would be dropped silently, because `BROADCAST_REQUEST_RE`
-// misses five `ASKS` spellings (`re-review`, `please review`, `refute mandate`, …). Measured 0
-// such mails today; the FIRST one is the trigger to widen the request leg instead.
+// misses five `ASKS` spellings (`re-review`, `please review`, `refute mandate`, …). That trigger
+// FIRED: 28 fold-verify requests to a review hub were dropped (2026-11-12T09:52Z to 2026-11-13T04:23Z), and the request leg was
+// widened through isFoldVerifyRequest.
 // A gap the earlier stem fix did not reach; re-derived here at source.
 // ⛔ THE BARE `\bVERDICT\b` STEM IS THE OTHER HALF OF A PINNED ASYMMETRY — READ THE PIN ABOVE
 // `ANSWER_CLASS_SUBJ` BEFORE ANCHORING ANYTHING HERE. Mirroring that regex’s `^\s*` onto this one
@@ -760,6 +787,7 @@ export function parseMailDir(dir, self) {
       ? isBroadcastRequest(hdr(t, "subject"))
       : to === self &&
         (BROADCAST_REQUEST_RE.test(hdr(t, "subject") || "") || /^--code\b/i.test(hdr(t, "subject") || "") ||
+          isFoldVerifyRequest(hdr(t, "subject")) ||
           !BROADCAST_VERDICT_RE.test(hdr(t, "subject") || ""));
     if (addressed && from !== self) inbound.push({ f, t, from, when: hdr(t, "created") });
     // `subject` is carried explicitly so buildAnsweredIndex can key on the mail's CLASS.
@@ -946,8 +974,8 @@ const isLedgerOnly = (sha) => {
 const rows = [];
 const unanchored = [];   // asks that cite no commit at all: carried in --json, never dropped
 for (const m of inbound) {
-  if (!ASKS.test(m.t)) continue;
   const subject = hdr(m.t, "subject");
+  if (!ASKS.test(m.t) && !isFoldVerifyRequest(subject)) continue;
   const { targets, context } = classifyCitedShas(stripExcluded(m.t), subject);
   const ledgerOnly = [...targets, ...context].filter(isCommit).filter(isLedgerOnly);
   const shas = targets.filter(isCommit).filter((s) => !ledgerOnly.includes(s));

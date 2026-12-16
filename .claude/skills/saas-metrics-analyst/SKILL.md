@@ -1,11 +1,6 @@
 ---
 name: saas-metrics-analyst
-description: >-
-  SaaS metrics expert for a solo-founder product: MRR, NRR, Quick Ratio, LTV and CAC, churn, AI cost
-  per request, credit-usage analytics, activation and time-to-value, cohorts, admin dashboards,
-  analytics schema and data quality. Use when deciding what to track, building a dashboard,
-  interpreting metrics, diagnosing growth or retention, or making a schema decision that affects
-  aggregation.
+description: "SaaS metrics: MRR, NRR, Quick Ratio, LTV and CAC, churn, AI cost per request, credit usage, activation and time-to-value, cohorts, analytics schema, data quality. Use when deciding what to track, building a dashboard, reading metrics, diagnosing growth or retention, or schema for aggregates."
 skepticism: medium
 ---
 
@@ -239,7 +234,7 @@ Revenue per credit = Plan price / credits included
 Cost per credit = Total AI COGS / total credits consumed
 ```
 
-Revenue per credit must stay well above cost per credit. DERIVE revenue rather than quoting it — divide each plan's price by that plan's allowance, read from the product's own pricing source, and do the same for any one-time pack. ⚠️ The cost side has no such source to read: a cost-per-credit figure recorded before a model change is stale, and a model change can move the per-critique rate substantially — so any margin computed from it is unverified until re-measured.
+Revenue per credit must stay well above cost per credit. DERIVE revenue rather than quoting it — divide each plan's price by that plan's allowance as currently set. ⚠️ The cost side has no such figure to read: a cost-per-credit figure recorded before a model change is stale, and a model change can move the per-critique rate substantially — so any margin computed from it is unverified until re-measured.
 
 ## Credit-Based Usage Metrics
 

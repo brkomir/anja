@@ -51,6 +51,8 @@ if [[ "${SKIP_ROUTER_STALENESS_CHECK:-0}" != "1" ]]; then
     if [[ -n "$STAGED_TREE" ]]; then
       RS_TMPD="$(mktemp -d "${TMPDIR:-/tmp}/router-staleness.XXXXXX")"
       git archive "$STAGED_TREE" .claude/skills 2>/dev/null | tar -x -C "$RS_TMPD" 2>/dev/null
+      # repoRelativeDir (memory-tier-split.mjs) walks up for a .git entry; with none, each Rolling line embeds the temp path and every router reads STALE
+      mkdir -p "$RS_TMPD/.git"
       SCAN_OUT="$(node scripts/memory-tier-split.mjs --scan-routers "$RS_TMPD/.claude/skills" 2>&1)"
       SCAN_RC=$?
       rm -rf "$RS_TMPD"

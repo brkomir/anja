@@ -325,7 +325,9 @@ if [ "${FF_MUTATION_ISOLATED:-0}" != "1" ]; then
   echo "── ISOLATING: git worktree at HEAD (the live tree is never touched) ──"
   git -C "$REPO" worktree add --detach -q "$WT" "$ISO_BASE" || { echo "⛔ worktree add failed" >&2; echo "L3-CAUSE=WORKTREE-FAIL" >&2; exit 3; }
   # node_modules is untracked; symlink it (read-only use) so the suite behaves identically.
-  [ -d "$REPO/node_modules" ] && ln -s "$REPO/node_modules" "$WT/node_modules"
+  # -sfn, never a bare -s: a bare `ln -s` over an existing node_modules link writes the new link INSIDE the shared
+  # node_modules; -n replaces the link instead of following it.
+  [ -d "$REPO/node_modules" ] && ln -sfn "$REPO/node_modules" "$WT/node_modules"
   echo "   worktree: $WT"
 
   FF_MUTATION_ISOLATED=1 CLAUDE_PROJECT_DIR="$WT" bash "$WT/scripts/smoke-mutation-matrix.sh" "$@"
@@ -447,20 +449,25 @@ trap restore_all EXIT INT TERM   # necessary, NOT sufficient — see the SAFETY 
 passing_labels() {
   bash "$SUITE" --verbose 2>/dev/null | grep '^  ✓ ' | sed 's/^  ✓ //' | sort
 }
-failing_lines() {
-  bash "$SUITE" --verbose 2>/dev/null | sed -n '/^Failures:/,$p' | grep '^  - ' | sed 's/^  - //'
-}
 
 echo "── baseline ──"
+# ONE suite run feeds the section map, the passing labels and the failure count (since
+# 2026-11-25). Until then each of the three ran the whole suite
+# again, about 9.5 minutes a run on 2026-11-25, so the baseline alone cost 3 runs. A flaky suite is
+# caught by --gate's un-mutated pre-control below (SUITE-FLAKY, warn); under the 3 runs a flake that
+# failed only in the third read BASELINE-RED instead. The full-report mode has no pre-control, as before.
+BASE_OUT="$(mktemp)"
+bash "$SUITE" --verbose 2>/dev/null > "$BASE_OUT" || true
 # Section is captured for DISPLAY only (where to find the assertion) — never for ownership.
-bash "$SUITE" --verbose 2>/dev/null | awk '
+awk '
   /^=== / { sec=$0; sub(/^=== /,"",sec); sub(/ .*$/,"",sec); next }
   /^  ✓ / { lbl=$0; sub(/^  ✓ /,"",lbl); print sec "\t" lbl }
-' > "$MAP"
+' "$BASE_OUT" > "$MAP"
 BASE="$(mktemp)"                # the baseline ✓ labels — the file the 2026-08-26 census collision hit
-passing_labels > "$BASE"
+{ grep '^  ✓ ' "$BASE_OUT" || true; } | sed 's/^  ✓ //' | sort > "$BASE"
 BASE_N="$(grep -c . "$BASE" || true)"
-BASE_FAIL="$(failing_lines | grep -c . || true)"
+BASE_FAIL="$({ sed -n '/^Failures:/,$p' "$BASE_OUT" | grep '^  - ' || true; } | grep -c . || true)"
+rm -f "$BASE_OUT"
 echo "   $BASE_N passing assertions · baseline failures: $BASE_FAIL"
 # An EMPTY baseline is not a green one. BASE_N was computed, printed twice, and
 # gated NOWHERE — so a suite that DIES outright yields BASE_N=0 AND BASE_FAIL=0, sails past the guard

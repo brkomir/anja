@@ -11,12 +11,7 @@ applies_when:
     - "src/db/schema.ts"
     - "src/app/api/**"
     - "src/lib/billing/**"
-description: >-
-  Application security expert for SaaS: OWASP Top 10, image-upload attack vectors, auth and
-  authorization, secrets, supply chain, Supabase RLS, signed URLs, rate limiting, CSP, input
-  validation, incident response. Use when reviewing code for vulnerabilities, hardening uploads,
-  auditing an auth flow, securing storage, managing secrets, or writing a pre-launch security
-  checklist.
+description: "Application security: OWASP Top 10, upload attacks, auth, secrets, supply chain, Supabase RLS, signed URLs, rate limits, CSP, input validation, incident response. Use when reviewing code for vulnerabilities, hardening uploads, auditing auth, securing storage or secrets, or a pre-launch checklist."
 skepticism: high
 ---
 

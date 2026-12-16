@@ -107,6 +107,12 @@ band-directive-preservation.mjs exists but is NOT wired into pre-push — presen
 pre-push band-preservation invocation shape changed — check planes and mode
 section filter: --for pre-push (another spelling of a full-suite file) refuses
 enforce-script discovery: self-test stem(s) focus-visible-staged-check ship in scripts/ but no file read above names them -- their --self-test runs nowhere
+pre-push: a self-test git init under a linked worktree's GIT_DIR leaves the shared config non-bare
+next-env copy: could not find the block in .githooks/pre-push
+dev L3 skip: the PUSH_TO_DEV detection or the Layer 3 dev-skip block is not in .githooks/pre-push — the arms cannot run
+main gate: the soft-focus ladder gate runs on a main push and its verdict line is printed
+ladder gate: a refusing gate aborts the main push (rc 1)
+ladder gate: the abort names the gate and its code
 
 # ── These drive scripts/check-copy-test-orphans.py, which the copy does not ship.
 # The source project's interface-text checker. Write your own, or drop the arms.
@@ -141,6 +147,7 @@ promote precheck: SKIP_E2E_HOOK=0 is not an escape, the gate runs (control)
 promote precheck: no escape set → the gate and the migration gate run (control)
 promote precheck: no escape set → rc 0 with passing stubs
 promote precheck: a push-lock refusal (hook rc 75) → rc 75, not a verdict
+promote precheck: no escape set → the review-coverage gate is called (its stub ran)
 
 # ── These drive scripts/pre-deploy-check.sh, which the copy does not ship.
 # The source project's deploy gate. Write your own, or drop the arms.
@@ -203,6 +210,8 @@ PARSE: agent-memory-brief-warn.sh nudge arm → ONE parseable hookSpecificOutput
 agent-memory-brief FIRE (another type's path) → silent — predicate is not type-specific
 agent-memory-brief ledger missing haspath/fired fields
 self-test: skill-lint.mjs --self-test FAIL -> skill-lint --self-test: 73 pass / 1 fail
+pre-commit router arm CURRENT precondition: exactly the router is staged
+pre-commit router arm CONTROL → no warn without the marker; the CURRENT arm cannot see the defect (or the scan no longer needs .git: retire the marker)
 
 # ── These need a large project-memory tracker.
 # A .claude/project-memory/*.md file over 50 KB; expected until one grows that large.

@@ -1,6 +1,6 @@
 ---
 name: frontend-developer
-description: "React/Next.js App Router implementation expert for this project: component architecture, server vs client boundaries, hooks, state, forms, optimistic UI, Suspense, base-ui wrapping, error boundaries. Use when building or refactoring a component, splitting a large file, wiring a server action, adding loading or error states, or wrapping a base-ui primitive."
+description: "React/Next.js App Router implementation: components, server vs client boundaries, hooks, state, forms, optimistic UI, Suspense, base-ui wrapping, error boundaries. Use when building or refactoring a component, splitting a large file, wiring a server action, or adding loading or error states."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

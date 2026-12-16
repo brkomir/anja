@@ -14,8 +14,10 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.environ.get('SRC_HOOK_PATH') or os.path.join(ROOT, '.claude', 'hooks', 'standby-resume-check.sh')
-SID = 'SMKPAUSE-0000-1111'
-SID8 = 'smkpause'
+# A fresh id per run: the LOG arms count this id's rows in shared append-only logs, so a fixed id read a
+# concurrent run's rows as this run's (two runs at once: 2 LOG arms red, found in review).
+SID8 = 'sp' + os.urandom(3).hex()
+SID = SID8.upper() + '-0000-1111'
 PAUSE_DIRECTIVE = 'Run `/pause resume` through the Skill tool'
 fails = 0
 passes = 0
@@ -116,6 +118,47 @@ def main():
         code, out, _ = run(state, 'resume', sid='OTHERSID-2222')
         check('SAFE: no pause marker for this session + "resume" -> nothing', code == 0 and out == '', out[:120])
 
+        # /pause --restart writes restart=1 beside resume=: the directive then adds the plan-vs-done note.
+        RESTART_KEY = 'This is a /pause --restart pause'
+        RESTART_NOTE = (RESTART_KEY + ": if the owner's message says the owner WILL restart rather than having done so,"
+                        ' it is the plan, not the resume. Leave the marker and say so in one line.')
+        # No restart=1 FIELD, but "restart" and "restart=1" inside other fields: only the space-delimited token counts.
+        with open(pause, 'w') as f:
+            f.write('1791547195 deadbeef resume=owner wo=plans/wo-restart=1-notes.md builders=/tmp/norestart=1\n')
+        ctx = context(run(state, 'resume')[1]) or ''
+        check('RESTART: a marker with no restart=1 field (the word inside wo=/builders=) -> the directive, no restart note',
+              PAUSE_DIRECTIVE in ctx and RESTART_KEY not in ctx, ctx[-200:])
+        with open(pause, 'w') as f:
+            f.write('1791547195 deadbeef resume=owner restart=1 wo=none builders=none\n')
+        ctx = context(run(state, 'resume')[1]) or ''
+        check('RESTART: a restart=1 marker + "resume" -> the directive, then the restart note word for word, last',
+              PAUSE_DIRECTIVE in ctx and ctx.endswith(' ' + RESTART_NOTE), ctx[-200:])
+
+        # /pause --handoff writes handoff=1 beside resume=: the directive then adds the fresh-agent note.
+        HANDOFF_KEY = 'This is a /pause --handoff pause'
+        HANDOFF_NOTE = (HANDOFF_KEY + ': at resume step 4 each HANDED OFF helper gets a FRESH agent of its type from its'
+                        ' handoff folder (pause/references/handoff-templates.md section 3), never a SendMessage to the old helper.')
+        with open(pause, 'w') as f:
+            f.write('1791547195 deadbeef resume=owner handoff=10 wo=plans/wo-handoff=1-notes.md builders=/tmp/nohandoff=1\n')
+        ctx = context(run(state, 'resume')[1]) or ''
+        check('HANDOFF: a marker with no handoff=1 field (handoff=10, and the word inside wo=/builders=) -> the directive, no handoff note',
+              PAUSE_DIRECTIVE in ctx and HANDOFF_KEY not in ctx, ctx[-200:])
+        with open(pause, 'w') as f:
+            f.write('1791547195 deadbeef resume=owner handoff=1 wo=none builders=none\n')
+        ctx = context(run(state, 'resume')[1]) or ''
+        check('HANDOFF: a handoff=1 marker + "resume" -> the directive, then the handoff note word for word, last',
+              PAUSE_DIRECTIVE in ctx and ctx.endswith(' ' + HANDOFF_NOTE) and RESTART_KEY not in ctx, ctx[-200:])
+        with open(pause, 'w') as f:
+            f.write('1791547195 deadbeef resume=owner restart=1 handoff=1 wo=none builders=none\n')
+        ctx = context(run(state, 'resume')[1]) or ''
+        check('HANDOFF: restart=1 and handoff=1 -> both notes, the restart note first, one JSON document',
+              PAUSE_DIRECTIVE in ctx and ctx.endswith(' ' + RESTART_NOTE + ' ' + HANDOFF_NOTE), ctx[-300:])
+        code, out, _ = run(state, 'we will resume once the handoffs land')
+        check('HANDOFF: the marker alone fires nothing on a message that is not a resume',
+              HANDOFF_KEY not in out, out[:160])
+        with open(pause, 'w') as f:
+            f.write('1791547195 deadbeef resume=owner wo=none builders=none\n')
+
         check('LOG: a pause-only seat writes no standby fire line', count(sb_log) == sb0, f'+{count(sb_log) - sb0}')
 
         # Both markers: ONE document, the standby resume first (pause/SKILL.md resume step 0).
@@ -144,7 +187,7 @@ def main():
               'THIS PROMPT ENDS IT' in ctx and PAUSE_DIRECTIVE not in ctx, out[:160])
 
         check('LOG: fires went to the smoke log, never the live one',
-              count(smoke_log) - smoke0 == len(fire) + 2 and count(live_log) == live0,
+              count(smoke_log) - smoke0 == len(fire) + 7 and count(live_log) == live0,  # +7: the paused-since arm, the two RESTART arms, the three HANDOFF resume arms, the BOTH arm
               f'smoke +{count(smoke_log) - smoke0}, live +{count(live_log) - live0}')
 
     print(f'\n{passes} passed, {fails} failed')

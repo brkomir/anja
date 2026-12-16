@@ -1,6 +1,7 @@
 ---
 name: board
-description: Render the fleet board — one read-only card per session open in this repo (alive, lifecycle, subject, last commit, review loops, holds, plan currency, owner-pending rows), every cell derived on this render from the instrument named in its column, nothing stored. Use when the owner asks where the fleet stands, which seat holds what, or whether anyone's plan is behind; the short form of /peers --board.
+anja: reads, needs peers
+description: Render the fleet board — one read-only card per Claude Code session open in this repo (alive, lifecycle, subject, last commit, review loops, holds, plan currency, owner-pending rows), every cell derived on this render from the instrument named in its column, nothing stored. Use when the owner asks where all the running sessions stand, which session holds what, or whether any session's plan file lags behind its work; the short form of /peers --board.
 ---
 
 # /board — the fleet board

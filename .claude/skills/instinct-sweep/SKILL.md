@@ -1,6 +1,7 @@
 ---
 name: instinct-sweep
-description: Use when the owner asks what he keeps doing by hand with the meta system, or when /meta maintain reaches its instinct-sweep member. Reads his own typed messages and commands across every session transcript, finds repeats nothing has codified, proposes a command, flag, default, procedure or spec edit for each with evidence, and tracks how his use of the system changes week by week. Writes plans/instinct-sweep/; files nothing without his yes.
+anja: writes
+description: Use when the owner asks what he keeps doing by hand with this repo's Claude tooling (its slash commands, hooks and rules), or when /meta maintain runs its instinct-sweep step. Reads his own typed messages and commands across every session transcript, finds repeats that no command, tracker, decision or memory file covers yet, proposes a command, flag, default, procedure or spec edit for each with evidence, and tracks how his use of the tooling changes week by week. Writes plans/instinct-sweep/; files nothing without his yes.
 type: skill
 metadata:
   version: 2.1.4
@@ -54,9 +55,9 @@ counts as the newest report, and `maintain` runs steps 0-2 and 5 itself while no
    `IDEAS.md`, `DECISIONS*.md`; `.claude/logs/subagent-dispatch.jsonl` (from 2026-09-04) for delegation.
 4. **Previous runs.** `plans/instinct-sweep/*.md` and `plans/instinct-sweep/ledger.md`.
 
-**Not inputs:** `memory-write-attempts.log` (saw ~2% of memory writes in October 2026), `subagent-memory-block.log`
-(mostly hook-test fixtures), `compact-checkpoint.md` (over-counts real compactions). Their health is a `/meta status`
-or `todo.txt` matter.
+**Not inputs:** the memory-write attempts log (saw ~2% of memory writes in October 2026), the sub-agent memory-block
+log (mostly hook-test fixtures), the compaction checkpoint (over-counts real compactions). Their health is a
+`/meta status` matter.
 
 **Excluded from evidence:** every session that ran `/instinct-sweep` or a panel about it (each run's own session, listed
 in its report).
@@ -88,7 +89,7 @@ measured from the `window-end:` line of the newest report (`plans/instinct-sweep
    · forced by the system's own output → defect for the owning command · needs a human turn by design (a resume after a
    limit, `/model`, `/compact`) → drop · a required gate doing its job (push, paid run, destructive database change) →
    drop, never "friction".
-5. **S — New?** Search the whole codified corpus — skill specs and the command index, `IDEAS.md` (every state, rejected
+5. **S — New?** Search the whole codified corpus — skill specs and the command index (`/help`'s spec), `IDEAS.md` (every state, rejected
    included), `BACKLOG.md`, `todo.txt` (open and closed), `DECISIONS*.md` (Rejected included), `.claude/project-memory/`,
    `.claude/meta-corrections-registry.md`, `.claude/skills/meta/` (the directory, never the router alone) and the ledger.
    Every area prints its file count, no required area may be empty, and a known-codified control (`/pre-compact` and

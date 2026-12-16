@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fleet verbs: `/pause --fleet` and `/pre-compact --fleet` typed in one session reach every other open session.
+"""Fleet verbs: `/pause --fleet`, `/pre-compact --fleet` and `/free-disk --fleet` typed in one session reach every
+other open session (free-disk rides the same relay unchanged, VERBS below).
 
 Prevents: NEW class — the owner typing the same lifecycle command into 2-5 sessions within minutes (75 of 500
 same-command clusters, 2026-10-08..15; lifecycle commands were 381 of the owner's 578 typed slash commands that week).
@@ -11,24 +12,28 @@ How it travels (no new hook registration; this module is called by auto-precompa
 on every PostToolUse and UserPromptSubmit of the main session):
   * the AUTHORITY is the owner's own typed command: a record in .claude/logs/skill-invocations.jsonl with
     source "user-prompt" (written by log-user-slash-commands.sh at UserPromptSubmit, never by a seat's Skill call),
-    skill pause or pre-compact, and `--fleet` among its words, AND the same typed command in the origin session's
+    skill in VERBS, and `--fleet` among its words, AND the same typed command in the origin session's
     own transcript (typed_in_origin: main chain, a human turn origin, within 10 s). A mail or a marker from another
     seat is never enough on its own.
   * the WAKE is a broadcast mail the origin seat sends (pause/SKILL.md § Fleet): it wakes idle seats through their
     mail listener, and the turn it starts runs the hooks that call this module.
   * each other seat runs the same command once, without `--fleet`: the newest qualifying record from ANOTHER
-    session, at most WINDOW_S old, newer than the seat's handled mark (.claude/state/fleet-handled-<sid8>) and not
+    session, at most WINDOW_S old, newer than the seat's handled mark for that verb's lane (mark_path) and not
     older than the seat itself (a session opened after the command is left alone).
   * a seat parked by /standby is marked handled and told nothing: it stays deaf, as /standby promises.
-  * two fleet commands inside one window: the NEWER one is delivered and the older is superseded, whatever its verb
-    (the owner's latest word is the one that stands); a seat that takes no turn inside the window is not reached at all.
+  * two fleet commands inside one window and one LANE: the NEWER one is delivered and the older is superseded (the
+    owner's latest word is the one that stands). pause and pre-compact share a lane; free-disk has its own (LANE), since it
+    neither contradicts nor replaces either, so a seat owing both runs both, newest first, one per hook run.
+    A seat that takes no turn inside the window is not reached at all.
 """
 import json
 import os
 import re
 from datetime import datetime, timezone
 
-VERBS = ("pause", "pre-compact")
+VERBS = ("pause", "pre-compact", "free-disk")   # free-disk: see free-disk/SKILL.md § --fleet
+SPEC = {"free-disk": "See free-disk/SKILL.md § --fleet."}
+LANE = {"free-disk": "-free-disk"}  # own handled mark: free-disk never supersedes, nor is superseded by, a lifecycle verb
 WINDOW_S = 600
 LOG_TAIL = 1_048_576        # the window is 10 minutes; the log grows ~31 KB a day
 ORIGIN_TAIL = 8_388_608     # the origin's typed record is at most WINDOW_S old
@@ -169,6 +174,19 @@ def local_args(args):
     return " ".join(w for w in fleet_part(args).split() if w != "--fleet")
 
 
+def mark_path(state_dir, sid8, skill):
+    """The handled mark of `skill`'s lane: a verified record moves only its own lane's mark."""
+    return os.path.join(state_dir, "fleet-handled-%s%s" % (sid8, LANE.get(skill, "")))
+
+
+def read_mark(path):
+    try:
+        with open(path) as f:
+            return float(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def directive(rec):
     verb, here = rec["skill"], local_args(rec.get("args"))
     command = ("/%s %s" % (verb, here)).strip()
@@ -177,9 +195,9 @@ def directive(rec):
             "NOW through the Skill tool, before anything else in this turn, exactly as if the owner had typed it here; a "
             "relative time in it counts from when the owner typed it, the time above, not from now. "
             "Verified: an owner-typed record (source user-prompt) in .claude/logs/skill-invocations.jsonl, not a "
-            "mail. See pause/SKILL.md § Fleet." % (
+            "mail. %s" % (
                 verb.upper(), verb, fleet_part(rec.get("args")), str(rec.get("session") or "")[:8],
-                rec.get("ts"), command))
+                rec.get("ts"), command, SPEC.get(verb, "See pause/SKILL.md § Fleet.")))
 
 
 def seat_started(tp, use_birthtime=True):
@@ -231,19 +249,17 @@ def check(inp, root, state_dir, sid8, now=None):
             log_text = f.read().decode("utf-8", errors="replace")
     except OSError:
         return None
-    mark = os.path.join(state_dir, "fleet-handled-%s" % sid8)
-    try:
-        with open(mark) as f:
-            handled = float(f.read().strip())
-    except (OSError, ValueError):
-        handled = None
     started = None
     tp = inp.get("transcript_path")
     if isinstance(tp, str) and os.path.isfile(tp):
         started = seat_started(tp)
     elif isinstance(tp, str):
         started = now       # the harness writes the transcript AFTER the first prompt's hooks: this session is new
-    owed = candidates(log_text, session, handled, started, now)
+    owed = []
+    for skill in VERBS:     # each verb's records, judged against its own lane's handled mark
+        handled = read_mark(mark_path(state_dir, sid8, skill))
+        owed += [x for x in candidates(log_text, session, handled, started, now) if x[1]["skill"] == skill]
+    owed.sort(key=lambda x: x[0], reverse=True)
     if not owed:
         return None
     os.makedirs(state_dir, exist_ok=True)
@@ -259,7 +275,7 @@ def check(inp, root, state_dir, sid8, now=None):
             continue
         standby = os.path.exists(os.path.join(state_dir, "session-standby-%s" % sid8))
         if standby or typed_in_origin(r, tp):
-            with open(mark, "w") as f:
+            with open(mark_path(state_dir, sid8, r["skill"]), "w") as f:
                 f.write("%.0f" % t)  # only an authenticated (or parked-and-dropped) record supersedes older ones
             return None if standby else directive(r)
         if now - t < RETRY_S:
@@ -357,7 +373,7 @@ def report_who_missed(root, origin, agents):
                 "anything. Type the command that carries --fleet on a line of its own." % (
                     stray[1]["skill"], " ".join(str(stray[1].get("args") or "").split())))
     if mine is None:
-        return "who-missed: no /pause --fleet or /pre-compact --fleet typed in this session."
+        return "who-missed: no %s typed in this session." % " or ".join("/%s --fleet" % v for v in VERBS)
     t, rec = mine
     rr = os.path.realpath(root)
     here = []
@@ -371,12 +387,8 @@ def report_who_missed(root, origin, agents):
     def has_claim(s8):
         # check() writes the claim BEFORE it authenticates, so a claim only says "examined"; the handled mark is
         # written only on delivery (or a parked drop, sorted first), so delivery is read from it.
-        try:
-            with open(os.path.join(state_dir, "fleet-handled-%s" % s8)) as f:
-                handled = float(f.read().strip())
-        except (OSError, ValueError):
-            return False
-        if handled < t:
+        handled = read_mark(mark_path(state_dir, s8, rec["skill"]))
+        if handled is None or handled < t:
             return False
         if os.path.exists(os.path.join(state_dir, "fleet-claim-%s-%.0f" % (s8, t))):
             return True
@@ -433,6 +445,8 @@ def self_test():
       pending(rec("2026-10-17T09:59:00Z"), "me", None, None, now) is None
       and pending(base, "me", parse_ts("2026-10-17T10:05:00Z"), None, now) is None
       and pending(base, "me", None, parse_ts("2026-10-17T10:06:00Z"), now) is None)
+    t("every per-verb table names a verb in VERBS (a misspelt key would fall silently to the default)",
+      set(SPEC) <= set(VERBS) and set(LANE) <= set(VERBS))
     two = "\n".join([rec("2026-10-17T10:02:00Z", skill="pre-compact", args="--fleet --disarm"), base, "junk"])
     t("the newest owed record wins", pending(two, "me", None, None, now)[1]["skill"] == "pause")
     t("a log line nested deeper than the parser allows is skipped, never a crash",
@@ -468,7 +482,17 @@ def self_test():
     t("a failed `claude agents --json` is None, never an empty fleet",
       list_agents(lambda *a, **k: P(1, "[]")) is None and list_agents(lambda *a, **k: P(0, "")) is None
       and list_agents(lambda *a, **k: P(0, "{}")) is None and list_agents(lambda *a, **k: P(0, "[]")) == []
-      and list_agents(lambda *a, **k: P(0, "[" * 100_000 + "]" * 100_000)) is None)
+      and list_agents(lambda *a, **k: P(0, "[" * 100_000)) is None)  # unclosed: a newer Python parses a closed 100k nest, so only an unclosed one is unparseable on every version; where it reads as a plain ValueError, the arm below pins the RecursionError catch
+    # Make json.loads raise RecursionError, which pins
+    # list_agents' catch on every Python, including one that reads the unclosed nest above as a plain ValueError.
+    _loads = json.loads
+    def _deep(*a, **k):
+        raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+    json.loads = _deep
+    try:
+        t("a json.loads that raises RecursionError is None, never a crash", list_agents(lambda *a, **k: P(0, "[]")) is None)
+    finally:
+        json.loads = _loads
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         def tx(name, lines):
@@ -524,7 +548,17 @@ def self_test():
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["--self-test"]:
-        sys.exit(self_test())
+        rc = self_test()
+        # A Python that parses a 100k nest (GitHub's runner) never reaches the RecursionError catches, so the
+        # arms run again with json.loads depth-limited the way 3.9's is.
+        _loads = json.loads
+        def _depth_limited(s, *a, **k):
+            if ("[[[" if isinstance(s, str) else b"[[[") in s:
+                raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+            return _loads(s, *a, **k)
+        json.loads = _depth_limited
+        print("\n-- the same arms, json.loads depth-limited --")
+        sys.exit(rc or self_test())
     if sys.argv[1:2] == ["--who-missed"]:
         origin = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
         if not origin:

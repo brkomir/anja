@@ -1,15 +1,10 @@
 ---
 name: saas-economist
-description: >-
-  SaaS economist and pricing strategist: unit economics, pricing tiers, margins, value metrics,
-  financial models, pricing validation (Van Westendorp, MaxDiff). Use when designing pricing,
-  evaluating profitability, calculating cost per action, setting plan limits, analyzing churn,
-  validating a price with users, or building a financial model.
+description: "SaaS economist and pricing strategist: unit economics, tiers, margins, value metrics, financial models, price validation (Van Westendorp, MaxDiff). Use when designing pricing, judging profitability, costing an action, setting plan limits, analyzing churn, validating a price, or a financial model."
 skepticism: medium
 ---
 
 # SaaS Economist
-
 
 
 ## Key Files

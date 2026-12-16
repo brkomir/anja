@@ -137,7 +137,7 @@ def main():
             "weekly line a new helper waits for the owner's yes, asked without blocking). This launch did "
             f"not run. {ASK_ONCE}: name the helper you wanted to launch and why, what you recommend, and what you will "
             "do if the owner says nothing (defer it, or do it inline if it is small; inline work spends the same weekly "
-            "budget). The owner's answers: yes (launch on this account), switch accounts (one switch moves every session on "
+            "budget). " + HUB_NO_INLINE + " The owner's answers: yes (launch on this account), switch accounts (one switch moves every session on "
             "this machine, so it answers this in all of them: re-issue the call as it was after your next reply; if "
             "this fires again with the same reset time, the reading is still the old account's, so re-issue it once "
             "more after the reply after that), or no (carry out your default). If you already asked the owner about a launch "
@@ -151,7 +151,7 @@ def main():
             f"Session limit at {pct:g}% (above {THRESHOLD_PCT}%, resets {reset_txt}): do not launch helper agents now "
             "unless the owner explicitly ordered this launch. Tell the owner in one line that "
             f"you are holding helpers back and why — e.g. \"not launching helpers: the session limit is at {pct:g}%\" — "
-            "and do the work inline, defer it, or wait for the reset. If you are a helper yourself, say so in your hand-back. "
+            "and do the work inline, defer it, or wait for the reset. " + HUB_NO_INLINE + " If you are a helper yourself, say so in your hand-back. "
             f"If the owner did order this launch, re-issue it with a line in the prompt starting `{ESCAPE}` followed by the "
             "owner's words, verbatim."
         )
@@ -159,8 +159,14 @@ def main():
                                              "permissionDecisionReason": reason}}))
 
 
-# The weekly reasons' shared sentences (docstring). The head names the all-models row, since
+# The weekly reasons' shared sentences (docstring; HUB_NO_INLINE also rides the five-hour launch reason). The head names the all-models row, since
 # the status line also shows a Fable-only weekly row this guard does not watch.
+HUB_NO_INLINE = (
+    "On the review hub, inline is never the default: a review it cannot staff waits, and the hub says so; one it "
+    "can staff (the owner's yes, or an `OWNER-ORDERED:` line) seats the panel it would seat with no limit "
+    "(the hub pauses in this case rather than work alone; one lens is the "
+    "floor, review-hub/SKILL.md Phase 3)."
+)
 ONE_ACCOUNT = "Every working session on this machine shares this account."
 ASK_ONCE = ("Ask the owner once, in your reply text, never with AskUserQuestion or any prompt that waits for an "
             "answer")
@@ -229,7 +235,7 @@ def resume_gate(data, ti, root, sid8, now, pct, reset, reset_txt, order, weekly=
             "a resume goes ahead only when the helper's cache is warm or it is not one of a "
             f"batch). This resume did not run. {ASK_ONCE}: say you are holding {others + 1} helper resumes and what "
             "they are for, what you recommend, and what you will do if the owner says nothing (resume them after a switch or "
-            "the weekly reset, or do the work inline if it is small; inline work spends the same weekly budget). The owner's "
+            "the weekly reset, or do the work inline if it is small; inline work spends the same weekly budget). " + HUB_NO_INLINE + " The owner's "
             "answers: yes (resume on this account), switch accounts (one switch moves every session on this machine, "
             "so it answers this in all of them: re-send the message as it was after your next reply; if this fires "
             "again with the same reset time, the reading is still the old account's, so re-send it once more after the "

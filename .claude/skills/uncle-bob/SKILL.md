@@ -5,7 +5,7 @@ applies_when:
   paths:
     - "src/**"
     - "tests/**"
-description: "Code-design judgment (Robert C. Martin): SOLID, the Clean Architecture dependency rule, named smells (god class, feature envy, shotgun surgery), the Boy Scout Rule, with anti-dogmatism guards from Abramov, Metz, Ousterhout and Beck's Tidy First. Use when auditing a file over 1500 lines, decomposing a service, placing a module boundary, judging shared-helper accretion, or asking whether a refactor is justified or premature. Module level; saas-architect is system level."
+description: "Code-design judgment (Robert C. Martin): SOLID, the Clean Architecture dependency rule, named smells, anti-dogmatism guards. Use when auditing a 1500+ line file, splitting a service, placing a module boundary, judging helper accretion, or whether to refactor. Module level; saas-architect: system."
 skepticism: high
 ---
 

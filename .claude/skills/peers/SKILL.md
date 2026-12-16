@@ -1,5 +1,6 @@
 ---
 name: peers
+anja: reads, needs peers
 description: Show the current session id + active parallel sessions with their work summaries, marking which one is YOU; `--board` (or `/board`) renders the fleet board instead. Use when a message references "a peer session <id>" and you can't tell from the terminal which session is which, or to see who else is working in the repo right now.
 ---
 

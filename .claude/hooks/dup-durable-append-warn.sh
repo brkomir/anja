@@ -477,7 +477,7 @@ case "$TOOL_NAME" in
       [[ "$t" == *'$'* && -n "$assigns" ]] || { printf '%s' "$t"; return 0; }
       while IFS= read -r line; do
         name="${line%%=*}"; val="${line#*=}"; val="${val#[\"\']}"; val="${val%[\"\']}"
-        t="${t//\$\{$name\}/$val}"
+        t=${t//\$\{$name\}/"$val"}  # replacement quoted: bash 5.2+ patsub_replacement reads an unquoted \ and & in $val
         while [[ "$t" =~ ^(.*)\$${name}([^A-Za-z0-9_].*)?$ ]]; do t="${BASH_REMATCH[1]}${val}${BASH_REMATCH[2]}"; done
       done <<<"$assigns"
       printf '%s' "$t"

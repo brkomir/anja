@@ -1,5 +1,6 @@
 ---
 name: push
+anja: never
 description: Push dev to GitHub so the private staging plane rebuilds, then hand over the staging link (ONLY as the OPTIONAL last step of /wrap, after everything else in the wrap is done, or when the owner asks for one, or inside the owner's /promote — never mid-session on a session's own call, and never while something is mid-promote). `/push --emergency` is the owner-gated direct push of a hotfix branch cut from main straight to production, only on the owner's yes to the named emergency question for that branch and sha. Steps 6-8 (CI-verdict disposition, production smoke, deploy checklist, report) are the shared deploy verification /promote calls after its merge. Production by the normal route is /promote, never /push. Use as /wrap's optional last step, or when the owner asks for a dev push, or (with --emergency) on the owner's yes to the named emergency question.
 ---
 
@@ -108,7 +109,10 @@ and the gate build, then
 skips the local changed-e2e run and says so: the hook never gates a `dev` push on browser specs. The
 session runs those specs BESIDE the push instead (D2b), and the promote PR's CI still runs the full suite on desktop + mobile. A feature or
 hotfix branch push still runs the changed specs on the desktop project; `PREPUSH_DEFER_SLOW_TIERS=0 git push`
-runs them on one dev push AS A GATE (the push waits on them; D2b is the non-gating route) — `.githooks/pre-push`, grep `PUSH_TO_DEV`. The
+runs them on one dev push AS A GATE (the push waits on them; D2b is the non-gating route) — `.githooks/pre-push`, grep `PUSH_TO_DEV`. An
+ordinary dev push also skips the hook-liveness check (Layer 3, ~87 minutes on one measured push); it still runs when a
+secret scanner changed, on a promote's dev push, which carries `PREPUSH_PROMOTE=1`, and in `/promote` step 1's
+precheck over every hook changed since production (grep `_l3_dev_skip`). The
 hook gates a CLEAN detached worktree at the pushed sha, not the shared working tree, so a peer's
 dirty file cannot red it and your own edits during the push cannot either; and it takes a one-push-at-a-time
 lock in the shared git dir, so a second seat's push is refused in seconds with the running push's session and

@@ -85,7 +85,7 @@ esac
 arm="python3 scripts/session-manifest.py mail-listen --poll 30"; hub_extra=""
 if [ -f "$state_dir/review-hub-active-$SID8" ] && [ ! -f "$state_dir/review-hub-active-$SID8.retiring" ]; then
   arm="$arm --rebroadcast-hours 48"
-  hub_extra=", and — you are the REVIEW HUB — the staleness poller as a SECOND Monitor, also timeout_ms:1800000, with this session's newest poller arm command, its filters included (/pre-compact Step 1 shows how to read it), else Phase 1's loop (\`while true; do bash scripts/hub-stale-request-poll.sh 2>&1; sleep 600; done\`)"
+  hub_extra=", and — you are the REVIEW HUB — the staleness poller as a SECOND Monitor, also timeout_ms:1800000, with this session's newest poller arm command, its filters included (/pre-compact Step 1 shows how to read it), else Phase 1's loop (\`while true; do bash scripts/hub-stale-request-poll.sh 2>&1; sleep 600; done\`), and the usage watch when \`pgrep -P \$PPID -f '[h]ub-usage-watch'\` prints nothing, rebuilt by review-hub/SKILL.md § ⏸ /review-hub --pause step 9 (none when the working plan has no \`usage watch armed:\` line or reads \`usage watch: off\`)"
 fi
 # One session at a time: SKIP_MAIL_LISTEN_ARM_REMINDER=1 (=1 only, as session-start.sh reads it) switches the
 # listener off and /standby resume step 2 then skips the re-arm, so the directive must not order one.
@@ -156,6 +156,14 @@ if [ -f "$pause_marker" ] && [ "$kind" = owner ]; then
     p_iso=$(date -u -r "$p_since" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d "@$p_since" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo '?')
     pz_after=""; [ -n "$sb_ctx" ] && pz_after="AFTER that \`/standby resume\`: "
     pz_ctx="${pz_after}⏯ PAUSE → THESE WORDS READ AS THE OWNER RESUMING THE PAUSED WORK (session ${SID8}, paused since ${p_iso}; the marker .claude/state/session-pause-${SID8} still stands). Run \`/pause resume\` through the Skill tool FIRST, before answering: a resume in his words runs the same steps 0-5 as the typed command, and step 5 clears the marker (2026-10-09: a resume in words left it standing and 4 commits landed under the pause). Then do the rest of what his message asks. If the word was incidental and he did not mean to end the pause, say so in one line and leave the marker."
+    # A /pause --restart marker (restart=1): "restart, then resume" in one message is the owner's plan, not the resume.
+    if grep -qE '(^| )restart=1( |$)' "$pause_marker" 2>/dev/null; then
+      pz_ctx="${pz_ctx} This is a /pause --restart pause: if the owner's message says the owner WILL restart rather than having done so, it is the plan, not the resume. Leave the marker and say so in one line."
+    fi
+    # A /pause --handoff marker (handoff=1): the resume seats FRESH agents from the handoffs, never resumes the old helpers.
+    if grep -qE '(^| )handoff=1( |$)' "$pause_marker" 2>/dev/null; then
+      pz_ctx="${pz_ctx} This is a /pause --handoff pause: at resume step 4 each HANDED OFF helper gets a FRESH agent of its type from its handoff folder (pause/references/handoff-templates.md section 3), never a SendMessage to the old helper."
+    fi
     if [ -n "${FF_STATE_DIR:-}" ]; then pz_log="$ROOT/.claude/logs/pause-resume-words-fires.smoke.jsonl"; else pz_log="$ROOT/.claude/logs/pause-resume-words-fires.jsonl"; fi
     printf '{"ts":"%s","session":"%s","words":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID8" "${pz_n:-0}" >> "$pz_log" 2>/dev/null || true
   fi

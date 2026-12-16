@@ -236,7 +236,7 @@ if [[ -z "$warn" ]] \
    && echo "$cmd" | grep -qE "$_sfr_lb($_sfr_core)" \
    && { echo "$cmd" | grep -qE "(^|[[:space:]|&;(])($_sfr_readers)([[:space:]]|\$)" \
         || echo "$cmd" | grep -qE "<[[:space:]]*['\"]?($_sfr_core)"; }; then
-  warn="SECRET-FILE READ -> transcript leak risk. A printing command OR a redirect reads a live-secret file, and stdout flows straight into the session transcript + the model API (NOT fully scrubbable -- a leaked prod credential must then be ROTATED, not just deleted). Confirm NO secret VALUE reaches stdout: redact EVERY line shape incl. COMMENT lines with no 'KEY=' separator. Need only var NAMES? grep the template .env.example instead. NEW class: secret-to-transcript via env/key-file read."
+  warn="SECRET-FILE READ -> transcript leak risk. A printing command OR a redirect reads a live-secret file, and stdout flows straight into the session transcript + the model API (NOT fully scrubbable -- a leaked prod credential must then be ROTATED, not just deleted). Print no value at all, and never redact with sed/cut/awk on '=' (a COMMENT line with no 'KEY=' separator passes such a filter and prints whole): count (grep -c KEY, wc -l), hash (shasum -a 256), or list key NAMES through a parser (the dotenv route secret-print-guard.py names when it refuses). Variable names alone: .env.example. NEW class: secret-to-transcript via env/key-file read."
 fi
 
 # `git log --author` is STRUCTURALLY BLIND on this repo -- every seat commits as the owner,
@@ -265,7 +265,7 @@ fi
 # normalise it to the sibling form. The MENTION class (a quoted `git log --author` inside prose)
 # still fires and no boundary addresses it.
 if [[ -z "$warn" ]] \
-   && echo "$cmd" | grep -qE '(^|[[:space:]|&;(])git[[:space:]]+log[[:space:]][^|;&]*--author[[:space:]=-]'; then
+   && echo "$cmd" | grep -qE '(^|[[:space:]|&;(])git[[:space:]]([^|;&]*[[:space:]])?log[[:space:]][^|;&]*--author[[:space:]=-]'; then
   warn="git log --author CANNOT ANSWER SEAT ATTRIBUTION HERE -- every session commits as the same git identity, so this filters 100% or 0% and never by seat. It fails CONFIDENTLY (a plausible wrong list), not emptily. What DOES answer it, strongest first: an in-content 'filed: <date> by <sid8>' provenance line (survives a sweep in either direction); the commit BODY; the 'Co-Authored-By' MODEL trailer (a PARTITION, never an identity -- and do NOT use it to EXCLUDE either: it stamps the model you CONFIGURED, not the one that SERVED, so 2 commits read 'Fable 5' from inside a measured 307-turn Opus 4.8 window); transcript position (one-directional -- PRESENT is evidence, ABSENT means nothing). If you need the answer rather than a guess, ASK on the mail bus -- one claim-or-disclaim beat every proxy."
   if echo "$cmd" | grep -qF -- '--author-date-order'; then
     warn="$warn AND: --author-date-order is an ORDERING flag, not a filter -- on this tree it is a total no-op (one git identity, commit-direct-to-main: its output is byte-identical to plain git log at 50 and at 2,000 commits, measured 2026-09-07), so it returns the FLEET's last N under whatever 'mine' caption you gave it."

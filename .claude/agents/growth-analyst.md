@@ -1,6 +1,6 @@
 ---
 name: growth-analyst
-description: "Product analytics and growth expert for SaaS: North Star metrics, activation funnels, retention cohorts, engagement tracking, MRR, LTV and CAC, experiment strategy, segmentation, instrumentation, dashboards. Use when defining what to measure, designing instrumentation, evaluating a feature's impact, planning an experiment, analyzing a funnel, or building a growth model."
+description: "Product analytics and growth: North Star metric, activation funnels, retention cohorts, engagement, MRR, LTV and CAC, experiments, segmentation, instrumentation, dashboards. Use when defining what to measure, judging a feature's impact, planning an experiment, analyzing a funnel, or a growth model."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

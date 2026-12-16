@@ -21,7 +21,7 @@ Every piece of copy should pass this test: "If the reader only sees this one sen
 ```
 {Key capability} for {specific audience}
 ```
-- "AI-powered editing guidance for serious photographers"
+- "Editing guidance for serious photographers" ("AI-powered" is an excluded headline claim)
 - "Structured critique for photographers who care about improving"
 
 ### Transformation
@@ -88,7 +88,7 @@ Examples:
 **Bad:**
 - "Submit"
 - "Sign Up"
-- "Learn More"
+- "Learn More" (except on Meta ads, whose button comes from a fixed list and where "Learn more" is the chosen label; see SKILL.md CTA rules)
 - "Get Started"
 - "Click Here"
 
@@ -96,7 +96,7 @@ Examples:
 - "[Price point] on the [plan name] plan"
 - "No credit card required"
 - "Takes 30 seconds"
-- "Join [N]+ photographers"
+- A user count only once it is real and beats what a stranger would expect (a made-up count is an excluded tactic)
 
 ## Landing Page Section Copy
 
@@ -160,8 +160,8 @@ fix — the one change that moves the needle most.
 Always include: quote, name, role/context, specific result if possible.
 
 ```
-"I was about to spend another hour on an edit that was already done.
- [Product] told me to stop. That was the most valuable feedback I've gotten."
+"I'd been nudging the whole photo for an hour. [Product] named the one
+ thing holding it back. That was the most useful feedback I've gotten."
  — [Name], landscape photographer
 ```
 
@@ -240,7 +240,7 @@ Every photographer knows this feeling:
 Post 3 (Solution):
 So I built [Product].
 
-It does one thing: tells you what to fix next, and when to stop.
+It does one thing: tells you what to fix next, and whether more editing still helps.
 
 [Screenshot of the product in action]
 
@@ -254,7 +254,7 @@ Post 5 (Differentiator):
 What makes it different:
 - One bottleneck, not ten vague observations
 - Actual slider ranges for Lightroom, Capture One, or Darktable
-- A clear "stop editing" signal when further tweaking would hurt
+- A plain read on whether more editing still helps
 
 Post 6 (CTA):
 It's free to try — no credit card.
@@ -268,8 +268,8 @@ I'd love to hear what you think.
 ### Reddit Post Template (for r/photography, r/SaaS, etc.)
 
 ```
-Title: I built an AI photography critique tool that tells you what to fix
-AND when to stop editing [Show Reddit / Show HN style]
+Title: I built a photo critique tool that names the one thing to fix
+in your photo [Show Reddit / Show HN style]
 
 Body:
 Hey [community],

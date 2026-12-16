@@ -1,6 +1,7 @@
 ---
 name: surfaces
-description: Show the audit-coverage status of the app's surfaces & lenses. Use when asking "which planes have been reviewed / what's stale / what should we audit next?" — the read-interface for project_surface_audits.md (the S# register). Analogue of /flows and /features.
+anja: reads
+description: "Show which areas of the app (surfaces: pages, emails, auth, admin) expert-panel audits have reviewed, through which review discipline (lenses: security, AI quality, legal, growth and so on), how stale each review is, and what to audit next. Read-only; reads the S# register in project_surface_audits.md. Use when asking which parts of the app have been reviewed, which reviews are stale, or which surface or lens to audit next. Siblings: /flows (user journeys), /features (engineering features), /ops (webhooks, crons, API routes)."
 ---
 
 # Surface & Lens Audit-Coverage Status

@@ -78,13 +78,52 @@
 import { appendFileSync, mkdirSync } from "fs";
 import { dirname, join } from "path";
 
+// What "local" means is defined once, here, and the runner's TLS switch reads the same function (a local
+// host is the one place a client may run without TLS), so this gate's exemption and that switch cannot drift.
+export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
+
+/** True only for a postgres(ql):// URL whose host is a local one, read alike by WHATWG (the host after the
+ *  LAST "@") and by postgres.js `parseUrl` (3.4.9: the DECODED text after the FIRST "@", split on ","; 4.x:
+ *  the text after the LAST "@" up to the first "/" or "?", split on "," then decoded, and overridden by a
+ *  `?host=` query key; both fall back to PGHOST when there is no host), and written as one of LOCAL_HOSTS,
+ *  not as an alias that only normalises to one. Never throws, never returns the URL. */
+export function databaseHostIsLocal(url) {
+  try {
+    const auth = /^postgres(?:ql)?:\/\/([^/?#]*)/.exec(String(url));
+    if (!auth) return false;
+    const decoded = decodeURIComponent(auth[1]);
+    if (decoded.includes(",") || decoded.split("@").length > 2) return false;
+    // The driver's own cut runs to the first "?" or "/" only, so a "#" or "\" WHATWG stops at still reaches it
+    // ("localhost#,remote" dials remote second; "localhost\@remote" dials remote), and no host at all falls
+    // back to PGHOST. Each refuses: the host the driver dials must be the one plain host WHATWG read.
+    const raw = String(url).slice(String(url).indexOf("://") + 3).split(/[?/]/)[0];
+    const driverHost = decodeURIComponent(raw.slice(raw.indexOf("@") + 1));
+    if (!driverHost || /[#\\]/.test(raw) || /[#\\,@\s]/.test(driverHost)) return false;
+    // postgres.js 4 reads a libpq-style `host` from the query string, and it outranks the authority:
+    // a URL whose authority is the local host but whose query carries `host=remote` dials remote. Read the
+    // query the way the driver does (the text from the first "/" or "?" after the authority, URL-decoded
+    // keys) and refuse any `host`.
+    const rest = String(url).slice(String(url).indexOf("://") + 3);
+    const end = rest.search(/[/?]/);
+    if (end !== -1 && new URL("postgres://x" + rest.slice(end)).searchParams.has("host")) return false;
+    const host = new URL(String(url).replace(/^postgres(ql)?:/, "https:")).hostname.replace(/^\[|\]$/g, "");
+    // The https: reparse NORMALISES (0x7f000001 and 127.1 become 127.0.0.1; an IDNA or %-escaped spelling
+    // becomes localhost), while the driver dials the hostname of the URL as written, which for the postgres:
+    // scheme is kept verbatim. Local only when the two are one host, letter case aside: an alias spelling
+    // goes to the resolver as text, and a search domain could answer it from somewhere else.
+    const dialed = new URL(String(url)).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return LOCAL_HOSTS.has(host) && dialed === host;
+  } catch {
+    return false;
+  }
+}
+
 export const GATE_REFUSED = "MIGRATION_REVIEW_GATE_REFUSED";
 export const REVIEWS_DIR = ".claude/reviews";
 export const OFF_SWITCH = "MIGRATION_REVIEW_GATE";
 export const FIRES_LOG = ".claude/logs/migration-review-gate.jsonl";
 export const ESCAPE_FLAG = "--owner-ordered=";
 export const DESTRUCTIVE_FLAG = "--owner-destructive-yes=";
-export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
 export const APPROVING_WORDS = ["FOLD-VERIFIED", "APPROVED", "APPROVE"];
 const APPROVING_RE = new RegExp(`^(${APPROVING_WORDS.join("|")})(?![A-Z0-9])`);
 
@@ -121,28 +160,6 @@ const OPEN_FINDING = { APPROVED: term(FINDING), APPROVE: term(FINDING), "FOLD-VE
 // A verdict scoped to one sha: "APPROVED FOR 1a2b3c4d5 ONLY", "FOLD-VERIFIED FOR 9f8e7d6c5 (…)": the approval
 // holds for that sha only, so a record whose scope names another commit does not approve this one.
 const SCOPED_SHA = /(?<![A-Z0-9])(?:FOR-([0-9A-F]{7,40})|([0-9A-F]{7,40})-ONLY)(?![A-Z0-9])/;
-
-/** True only for a postgres(ql):// URL whose host is a local one, read alike by WHATWG (the host after the
- *  LAST "@") and by postgres.js 3.4.9 `parseUrl` (the DECODED text after the FIRST "@", split on "," for
- *  multihost, with PGHOST when there is no "//" authority). Never throws, never returns the URL. */
-export function databaseHostIsLocal(url) {
-  try {
-    const auth = /^postgres(?:ql)?:\/\/([^/?#]*)/.exec(String(url));
-    if (!auth) return false;
-    const decoded = decodeURIComponent(auth[1]);
-    if (decoded.includes(",") || decoded.split("@").length > 2) return false;
-    // The driver's own cut runs to the first "?" or "/" only, so a "#" or "\" WHATWG stops at still reaches it
-    // ("localhost#,remote" dials remote second; "localhost\@remote" dials remote), and no host at all falls
-    // back to PGHOST. Each refuses: the host the driver dials must be the one plain host WHATWG read.
-    const raw = String(url).slice(String(url).indexOf("://") + 3).split(/[?/]/)[0];
-    const driverHost = decodeURIComponent(raw.slice(raw.indexOf("@") + 1));
-    if (!driverHost || /[#\\]/.test(raw) || /[#\\,@\s]/.test(driverHost)) return false;
-    const host = new URL(String(url).replace(/^postgres(ql)?:/, "https:")).hostname.replace(/^\[|\]$/g, "");
-    return LOCAL_HOSTS.has(host);
-  } catch {
-    return false;
-  }
-}
 
 // Postgres's scanner reads every byte from \200 up as a letter, so `é$$` is one identifier, not a dollar quote.
 const identChar = (ch) => /[A-Za-z0-9_$\u0080-￿]/.test(ch || "");

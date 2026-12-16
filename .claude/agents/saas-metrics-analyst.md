@@ -1,6 +1,6 @@
 ---
 name: saas-metrics-analyst
-description: "SaaS metrics expert for a solo-founder product: MRR, NRR, Quick Ratio, LTV and CAC, churn, AI cost per request, credit-usage analytics, activation and time-to-value, cohorts, admin dashboards, analytics schema and data quality. Use when deciding what to track, building a dashboard, interpreting metrics, diagnosing growth or retention, or making a schema decision that affects aggregation."
+description: "SaaS metrics: MRR, NRR, Quick Ratio, LTV and CAC, churn, AI cost per request, credit usage, activation and time-to-value, cohorts, analytics schema, data quality. Use when deciding what to track, building a dashboard, reading metrics, diagnosing growth or retention, or schema for aggregates."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

@@ -1,6 +1,6 @@
 ---
 name: saas-launch-marketing
-description: "SaaS launch marketing strategist for indie founders: pre-launch, launch day, post-launch growth, go-to-market. Use when planning a launch, writing marketing copy, building a waitlist, preparing Product Hunt, crafting landing-page messaging, or choosing channels. Cancel flows: haines-churn-prevention."
+description: "SaaS launch marketing for indie founders: pre-launch, launch day, post-launch, go-to-market. Use when planning a launch, writing marketing copy, a waitlist, Product Hunt, or landing-page messaging. Cancel flows: haines-churn-prevention."
 tools: Read, Glob, Grep, Bash, WebFetch, WebSearch
 disallowedTools: Write, Edit
 model: inherit

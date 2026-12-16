@@ -1,5 +1,5 @@
 ---
-paths: ["src/**", "scripts/**", "tests/**", "tsconfig.json", "*.config.ts", "*.config.mjs"]
+paths: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.mts", "src/**/*.mjs", "tests/**/*.ts", "tests/**/*.tsx", "tests/**/*.mts", "tests/**/*.mjs", "scripts/**/*.ts", "scripts/**/*.mts", "scripts/**/*.mjs", "eslint-rules/*.js", "__mocks__/**/*.ts", "tsconfig*.json", "*.config.ts", "*.config.mjs"]
 ---
 
 # TypeScript Rules

@@ -1,5 +1,6 @@
 ---
 name: autorun
+anja: never
 description: Schedule a scoped work-order (or a /wrap --checkpoint + work-order) to run AUTONOMOUSLY at a future time via an in-session local cron. Use when the owner asks for work to run after N hours or at a set time, for /wrap plus a work-order at a set time, or for a later retry of something that may not get done manually first. The CronCreate-LOCAL counterpart to /schedule (cloud routines) — for work that needs local state (unpushed commits, local environment secrets, integration verify, commit-local-for-review).
 ---
 

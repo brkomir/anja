@@ -1,6 +1,7 @@
 ---
 name: channel
-description: Fleet-channels transport client — use when opening, joining, or driving a dedicated multi-seat channel (a deliberation or swarm run on its own mail root, spectator-visible under .claude/state/session-mail/channels/<slug>/). Thin wrapper over session-manifest.py channel open·join·send·status·close·list; protocols live in /fleet-inquiry (Mode A) and /fleet-swarm (Mode B), never as flags here.
+anja: writes, needs peers
+description: Fleet-channels transport client. A channel is a dedicated group conversation among several Claude Code sessions in this repo, kept as plain files on its own mail root (watchable under .claude/state/session-mail/channels/<slug>/). Use when opening, joining, or driving such a channel for a deliberation or swarm run. Thin wrapper over session-manifest.py channel open·join·send·status·close·list; protocols live in /fleet-inquiry (Mode A) and /fleet-swarm (Mode B), never as flags here.
 ---
 
 # /channel — fleet-channels transport client (Wave 2)

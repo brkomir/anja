@@ -9,7 +9,7 @@
 # MODE: INFORMATIONAL (exit 0), with ONE block path: on a MANUAL compaction it first runs
 # precompact-save-guard.py, whose refusal (its exit 75) becomes this hook's exit 2 and holds that /compact once
 # while the owner's /pre-compact save has not landed. Checkpoint is a write-only artifact
-# that compact-restore.sh reads on PostCompact.
+# that session-start.sh replays (compact-restore.sh, the old PostCompact reader, retired 2026-07-03).
 #
 # Writes to: .claude/state/compact-checkpoint.md (the SHARED spectator log, appended) AND
 #            .claude/state/compact-checkpoint-<sid8>.md (THIS session's file — the one the start-up hook replays).
