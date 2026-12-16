@@ -2,7 +2,7 @@
 
 This page is an index to look things up in, not a tour: read the table below, then jump to the directory you are about to open. To set up your own project, read [the start page](start-a-new-project.md). If you open only a few files, open `.claude/settings.json` (what runs, on which event), the hooks section below, `.claude/rules/session-cadence.md` (how a guard is proposed, counted and promoted from warn to block) and `scripts/smoke-test-hooks.sh` (how each guard is tested).
 
-The page covers every directory the copy ships, says what each one holds, and gives one line per file wherever a line helps. Anja grew inside one application, the source project, a photography critique application built and shipped with Anja. That application's own code is not part of the copy. Every count on this page is taken from the committed copy, which lists 487 files.
+The page covers every directory the copy ships, says what each one holds, and gives one line per file wherever a line helps. Anja grew inside one application, the source project, a photography critique application built and shipped with Anja. That application's own code is not part of the copy. Every count on this page is taken from the committed copy, which lists 488 files.
 
 | Directory | Files shipped | What it holds |
 |---|---|---|
@@ -23,7 +23,7 @@ The page covers every directory the copy ships, says what each one holds, and gi
 | `scripts/fixtures/` | 1 | A test fixture for the hook payload harness |
 | `.githooks/` | 4 | How the project's git hooks are wired, and the pre-commit, prepare-commit-msg and pre-applypatch hooks |
 
-The table's rows add up to 456 files. It does not count the root files and what sits under `docs/` (the pages, the starter registers, the diagrams and the logo), 31 files that make up the rest of the 487. They are listed at the end.
+The table's rows add up to 456 files. It does not count the root files and what sits under `docs/` (the pages, the starter registers, the diagrams and the logo), 32 files that make up the rest of the 488. They are listed at the end.
 
 ## `.claude/` (top-level files)
 
@@ -403,7 +403,7 @@ There are 4 files.
 
 ## Root files and `docs/`
 
-These 31 files sit at the root of the copy (6) and under `docs/` (25); the table at the top does not count them. They are most of the 33 files written for the copy rather than taken from the source project: the six root files below, `.claude/.gitignore`, `scripts/smoke-expected-failures.txt` (listed under `scripts/` above), the 9 pages under `docs/`, the 5 starters and the 11 images.
+These 32 files sit at the root of the copy (6) and under `docs/` (26); the table at the top does not count them. They are most of the 34 files written for the copy rather than taken from the source project: the six root files below, `.claude/.gitignore`, `scripts/smoke-expected-failures.txt` (listed under `scripts/` above), the 9 pages under `docs/`, the 5 starters and the 12 images.
 
 - `README.md`: the entry page for the copy.
 - `LICENSE`: the copy's licence.
@@ -421,7 +421,7 @@ These 31 files sit at the root of the copy (6) and under `docs/` (25); the table
 - `docs/saving-the-cache.md`: one cost, the prompt cache: what loses it, what it costs to write it again, and the habits and commands that keep it.
 - `docs/github-settings.md`: the repository settings on GitHub.
 - `docs/starters/`: four starter registers (critical flows, feature audits, surface audits, the ops register) in the shape the tracker scripts parse, for a project that wants the tracking pattern. Beside them, `CLAUDE.starter.md`: a neutral `CLAUDE.md` holding the table of which rule files load when, built from the copy's own rule files, for you to copy to your root and fill in.
-- `docs/images/`: ten diagrams used by the README and the pages above, and the logo the README opens with.
+- `docs/images/`: eleven diagrams used by the README and the pages above, and the logo the README opens with.
 
 ## What you supply
 

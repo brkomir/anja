@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 926" width="1200" height="926" role="img" aria-labelledby="anjareach-title anjareach-desc">
+<title id="anjareach-title">What reaches the model, and when</title>
+<desc id="anjareach-desc">Two lanes, the lead session and a specialist it dispatches, against five kinds of instruction text. Your CLAUDE.md and the one unscoped rule file, bash-environment.md at about 33 KB, are there from the start in both: the lead session gets them at every start and again after a compaction, and a specialist at dispatch, except the built-in Explore and Plan agents. The lead-only rules, about 97 KB in 2 files under .claude/orchestrator/, reach the lead session at every start, resume, /clear and compaction; a specialist gets them only if it compacts, never at dispatch. The commit rules, commit-doctrine.md at about 68 KB, arrive on the lead session's first commit command, which is refused once while they arrive, and the same after a compaction or /clear; a specialist never gets them. The eight path-scoped rule files arrive in either lane, one at a time, on a read or edit of a file the rule covers. Files it is told to read arrive when it reads them: for the lead session a command's instructions when you run the command, for a specialist its knowledge file and memory, which its definition tells it to read first. A compaction re-sends your CLAUDE.md, the unscoped rule file and the lead-only rules; the commit rules come back with the next commit command, and a path-scoped rule with the next matching file. Guards are not context: they act on the tool call.</desc>
+<style>
+@media (prefers-color-scheme: dark) {
+.anjareach-card{fill:#090909;stroke:#2a2a2a}
+.anjareach-t{fill:#fafafa}.anjareach-mu{fill:#a3a3a3}
+.anjareach-ink{fill:#00c292}
+.anjareach-sb{fill:#081e18;stroke:#00c292}
+.anjareach-db{fill:#111111;stroke:#00c292}
+.anjareach-gh{stroke:#6b6b6b}
+.anjareach-flr{stroke:#2e2e2e}
+}
+</style>
+<rect x="0.5" y="0.5" width="1199" height="925" rx="20" fill="#f7f7f7" stroke="#dcdcdc" stroke-width="1" class="anjareach-card"/>
+<text x="48" y="104" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="52" font-weight="700" fill="#171717" class="anjareach-t">What reaches</text>
+<text x="48" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="52" font-weight="700" fill="#171717" class="anjareach-t">the model</text>
+<rect x="820" y="50" width="44" height="26" rx="12" fill="#e4f8ef" stroke="#199d78" stroke-width="2" class="anjareach-sb"/>
+<text x="880" y="70" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" fill="#595959" class="anjareach-mu">there from the start</text>
+<rect x="820" y="90" width="44" height="26" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="880" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" fill="#595959" class="anjareach-mu">arrives on its trigger</text>
+<rect x="820" y="130" width="44" height="26" rx="12" fill="none" stroke="#8c8c8c" stroke-width="1.5" stroke-dasharray="6 6" class="anjareach-gh"/>
+<text x="880" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" fill="#595959" class="anjareach-mu">never</text>
+<text x="48" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" fill="#595959" class="anjareach-mu">what arrives</text>
+<text x="590" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" font-weight="650" text-anchor="middle" fill="#171717" class="anjareach-t">lead session</text>
+<text x="972" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" font-weight="650" text-anchor="middle" fill="#171717" class="anjareach-t">a specialist it dispatches</text>
+<text x="48" y="278" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="650" fill="#171717" class="anjareach-t">always loaded</text>
+<text x="48" y="304" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">about 33 KB + your CLAUDE.md</text>
+<text x="48" y="328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" fill="#595959" class="anjareach-mu">bash-environment.md</text>
+<rect x="410" y="246" width="360" height="92" rx="12" fill="#e4f8ef" stroke="#199d78" stroke-width="2" class="anjareach-sb"/>
+<text x="432" y="286" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">at every start</text>
+<text x="432" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">and after a compaction</text>
+<rect x="792" y="246" width="360" height="92" rx="12" fill="#e4f8ef" stroke="#199d78" stroke-width="2" class="anjareach-sb"/>
+<text x="814" y="286" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">at dispatch</text>
+<text x="814" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">not the built-in Explore or Plan</text>
+<text x="48" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="650" fill="#171717" class="anjareach-t">lead-only rules</text>
+<text x="48" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">about 97 KB</text>
+<text x="48" y="432" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">2 orchestrator files</text>
+<rect x="410" y="350" width="360" height="92" rx="12" fill="#e4f8ef" stroke="#199d78" stroke-width="2" class="anjareach-sb"/>
+<text x="432" y="390" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">at every start, resume,</text>
+<text x="432" y="418" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">/clear and compaction</text>
+<rect x="792" y="350" width="360" height="92" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="814" y="390" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">only if it compacts</text>
+<text x="814" y="418" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">never at dispatch</text>
+<text x="48" y="486" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="650" fill="#171717" class="anjareach-t">commit rules</text>
+<text x="48" y="512" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">about 68 KB</text>
+<text x="48" y="536" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" fill="#595959" class="anjareach-mu">commit-doctrine.md</text>
+<rect x="410" y="454" width="360" height="92" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="432" y="486" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">on the first commit command</text>
+<text x="432" y="512" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">refused once while they arrive;</text>
+<text x="432" y="536" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">the same after a compaction or /clear</text>
+<rect x="792" y="454" width="360" height="92" rx="12" fill="none" stroke="#8c8c8c" stroke-width="1.5" stroke-dasharray="6 6" class="anjareach-gh"/>
+<text x="814" y="508" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" fill="#595959" class="anjareach-mu">never</text>
+<text x="48" y="590" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="650" fill="#171717" class="anjareach-t">path-scoped rules</text>
+<text x="48" y="616" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">8 files, one at a time</text>
+<text x="48" y="640" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" fill="#595959" class="anjareach-mu">paths: in .claude/rules/</text>
+<rect x="410" y="558" width="360" height="92" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="432" y="598" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">on a read or edit</text>
+<text x="432" y="626" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">of a file the rule covers</text>
+<rect x="792" y="558" width="360" height="92" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="814" y="598" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">on a read or edit</text>
+<text x="814" y="626" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">of a file the rule covers</text>
+<text x="48" y="694" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="650" fill="#171717" class="anjareach-t">files it is told to read</text>
+<text x="48" y="720" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">commands, knowledge, memory</text>
+<text x="48" y="744" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" fill="#595959" class="anjareach-mu">.claude/skills/</text>
+<rect x="410" y="662" width="360" height="92" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="432" y="702" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">a command's instructions,</text>
+<text x="432" y="730" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">when you run the command</text>
+<rect x="792" y="662" width="360" height="92" rx="12" fill="#ffffff" stroke="#199d78" stroke-width="2" stroke-dasharray="8 6" class="anjareach-db"/>
+<text x="814" y="694" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="650" fill="#171717" class="anjareach-t">its knowledge file</text>
+<text x="814" y="720" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">and memory, read first:</text>
+<text x="814" y="744" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" fill="#595959" class="anjareach-mu">its definition says so</text>
+<path d="M48,776 H1152" fill="none" stroke="#dcdcdc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="anjareach-flr"/>
+<text x="48" y="816" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" fill="#171717" class="anjareach-t">A compaction re-sends your CLAUDE.md, the unscoped rule file and the lead-only rules.</text>
+<text x="48" y="848" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" fill="#595959" class="anjareach-mu">The commit rules come back with the next commit command, a path-scoped rule with the next matching file.</text>
+<text x="48" y="894" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" font-weight="650" fill="#057558" class="anjareach-ink">Guards are not context: they act on the tool call.</text>
+</svg>
