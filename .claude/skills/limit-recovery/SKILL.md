@@ -1,6 +1,7 @@
 ---
 name: limit-recovery
-description: Recover the sub-agents of this session that died at an API usage limit (or the auth error a limit hit cascades into) — detect them from their transcripts, decide per agent between resuming it and seating a FRESH agent over a digest of its work, dispatch, and record what was done so the detector stops naming them. Auto-directed by the UserPromptSubmit hook whenever an unrecovered death exists; owner-invoked as `/limit-recovery` after a limit reset or a re-login. Use when a limit, a logout or a revoked token stopped background agents mid-work.
+anja: starts helpers
+description: Recover the sub-agents of this session that died at an API usage limit (or the auth error a limit hit cascades into) — detect them from their transcripts, decide per agent between resuming it (the default), starting a fresh agent from a digest of its transcript, or waiting for its model's own limit to reset, dispatch, and record what was done so the detector stops naming them. Auto-directed by the UserPromptSubmit hook whenever an unrecovered death exists; owner-invoked as `/limit-recovery` after a limit reset or a re-login. Use when a limit, a logout or a revoked token stopped background agents mid-work.
 ---
 
 # /limit-recovery — take over the work of agents that died at a usage limit

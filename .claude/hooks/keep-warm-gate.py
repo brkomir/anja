@@ -53,15 +53,38 @@ THE RULES:
                    tool block lets exactly that one Monitor call through; a session that is in or is compacted
                    with its mail listener shut down on purpose, waiting on the owner's message, is never touched. See
                    refused_listener_expiry() for the narrow trigger.
+  * renewal      — a passing ping whose timer is at least 6 days old (RENEW_AGE_S; Claude Code deletes a recurring job
+                   at 7) prints ONE additionalContext line, also tagged `[keep-warm] RECOVERY`, naming one CronCreate of
+                   a fresh timer with the exact timer prompt and cron, and writes keep-warm-renew-<sid8>, so the tool
+                   block lets exactly that call through. The age is the
+                   CronCreate epoch keep-warm-armed-marker.sh records (timer_age()). A ping owing both lines prints the
+                   listener recovery and defers the renewal to the next passing ping. A fire under DUP_PASS_S after a
+                   pass blocks: the old timer still fires until it is deleted or expires. From FORCE_RENEW_AGE_S (6.5
+                   days) a due renewal lets a ping pass with the cache still fresh, so a busy seat cannot cross day 7
+                   unrenewed.
+  * deletion     — the next passing ping after a renewal prints ONE `[keep-warm] RECOVERY` line naming one CronDelete
+                   of the timer the renewal replaced, and writes keep-warm-delete-<sid8> (body: the turn epoch and that
+                   id), so the tool block lets exactly that call through (so a renewed session's screen gets about 3 extra
+                   lines instead of about 96). The id is the one keep-warm-armed-marker.sh moved into keep-warm-old-timer-<sid8> on
+                   the renewal's CronCreate (old_timer(), deletion_due()). Order on one ping: listener recovery, then renewal, then
+                   deletion; one line per ping, the others deferred to the next passing ping. Same exclusions as the
+                   renewal. The record is dropped once its job has expired on its own, or when it names the current timer.
   * refusal notice — every timer tick that reaches the transcript (passed or blocked, every 15 minutes) posts
-                   ONE desktop notification per refused reply, whatever turn was refused:
-                   notify_refusal() / notify_owner(). Ticks the off-states block earlier never reach it.
+                   ONE desktop notification when the newest turn was refused, whatever turn it was, once per refusal; refusals inside
+                   one tick share one:
+                   notify_refusal() / notify_owner(). Ticks the off-states block earlier never reach it, except
+                   a tick blocked on a post-compact recovery still pending (every deferral verdict but DEFERRED)
+                   and a tick blocked by a stop (the stop rule or the switch rule), which post it too
+                   (since 2026-11-08: refusals cluster right after a compaction).
 
 FAIL CLOSED on the sentinel path: any error BLOCKS (a broken gate must never turn fires into paid
 turns). FAIL OPEN everywhere else: an owner prompt is never blocked by a gate bug.
 
 STATE. .claude/state/keep-warm-<sid8>.json (gate state), keep-warm-turn-<sid8> (marks a passed ping
-so keep-warm-tool-deny.sh denies every main-session tool call on that turn), keep-warm-off-<sid8>,
+so keep-warm-tool-deny.sh denies every main-session tool call on that turn), keep-warm-recovery-<sid8>,
+keep-warm-renew-<sid8> and keep-warm-delete-<sid8> (the one call a recovery, renewal or deletion ping may make),
+keep-warm-timer-id-<sid8> and keep-warm-old-timer-<sid8> (written by keep-warm-armed-marker.sh), keep-warm-renewed-<sid8>
+(a spent renew marker, the proof keep-warm-armed-marker.sh reads), keep-warm-off-<sid8>,
 keep-warm-pause-<sid8> (body: epoch the /pause keep-warm window ends; /pause writes it by default, --cold does not). Log:
 .claude/logs/keep-warm-fires.jsonl, one line per sentinel fire.
 """
@@ -112,6 +135,26 @@ USAGE_CEILING = env_num('KEEP_WARM_USAGE_CEILING', '100')   # the limit itself
 # its largest. The fire line still records the context and the tokens left before the point.
 STATUS_FRESH_S = 15 * 60
 TAIL_BYTES = 2_000_000
+# Timer renewal: when the timer is 6 days old, the keep-warm ping itself replaces it with a fresh one. Claude Code
+# deletes a recurring CronCreate job 7 days after it is created (docs, "Scheduled tasks", seven-day expiry); one
+# session's timer died that way on 2026-11-28 with the owner away and nothing left to re-arm it. A passing ping on a
+# timer at least RENEW_AGE_S old names one CronCreate of a fresh timer. 6 days leaves a full day of margin: passed
+# pings land about every 45 minutes while the owner is away, so a failed or
+# skipped renewal is retried roughly 30 times before the old job dies.
+TIMER_CRON = '7,22,37,52 * * * *'   # keep-warm SKILL.md step 4; scripts/keep-warm-gate-test.py reds on a drift
+TIMER_EXPIRY_S = 7 * 86400
+RENEW_AGE_S = 6 * 86400
+# A seat kept busy (mail-woken turns, the owner's own messages) can see only "cache fresh" blocks for a day or more:
+# measured 3 of 77 sessions with 24 h+ of them in a row. From FORCE_RENEW_AGE_S a renewal
+# that is due lets the ping pass even with the cache fresh, so no seat crosses day 7 without one; the cost is one
+# cache-read ping per 7 days per seat, and the half day left still holds about 30 more ticks to retry on.
+FORCE_RENEW_AGE_S = int(6.5 * 86400)
+# A renewal leaves two timers until the old one expires (at most a day). Both fire each tick, a minute or two apart; the
+# second fire is not due once the status line has seen the first ping's request, but the status line can lag. A pass is
+# never legitimate this soon after another (each pass is a request, and the window needs 33 minutes since the last
+# one), so a fire under DUP_PASS_S after a pass blocks: without it a second timer could double the passes and bring the
+# stop rule in at about 6 hours instead of about 12.
+DUP_PASS_S = 10 * 60
 
 
 def now():
@@ -239,8 +282,9 @@ def compaction_only_prepared(sid, state_dir, tx):
 #   * a listener stopped on purpose (/standby, /pre-compact, a hub retiring) is stopped by TaskStop and never
 #     ends in its own expiry notice, so it cannot match;
 #   * a seat on /standby, or with a pending or deferred post-compact marker, is excluded outright;
-#   * a seat that had gone quiet by its own choice (this expiry and the previous one both delivered no events,
-#     no owner message between them) is left as it chose, unless it is a review hub, which is owed mail;
+#   * a seat that had gone quiet by its own choice (this expiry the last of IDLE_QUIET_EXPIRIES in a row that
+#     delivered no events, no other turn between them) is left as it chose, unless it is a review hub,
+#     which is owed mail;
 #   * the owner speaking inside the refused turn or a later ping turn (a queued attachment) leaves it to him;
 #   * a later turn of any kind (a peer message, a one-shot run, an owner prompt) means the seat answered again;
 #   * a live listener, or a pid whose process cannot be checked, means nothing to do (a missing pid file or a
@@ -267,6 +311,11 @@ def _owner_queued(d):
 # The promptSource values an owner prompt carries (typed, queued while a turn ran, an accepted suggestion: 319
 # queued and 65 suggestion_accepted over 60 transcripts read in review); every real ping is 'system'.
 OWNER_SOURCES = ('typed', 'queued', 'suggestion_accepted')
+# The listener's idle stop: this many quiet expiries in a row, nothing between them, nothing owed by mail, and the seat
+# leaves the listener off (2 earlier).
+# The recovery-ping exception below reads it: a refused reply to the last of those expiries is an idle seat, not a seat
+# to wake. The arm-reminder hook's directive text carries the same number in words; move both together.
+IDLE_QUIET_EXPIRIES = 3
 
 
 def _is_ping(d):
@@ -355,8 +404,8 @@ def _newest_turn(recs):
 
 def last_refusal(path):
     """(refusal timestamp, session name) when the newest non-ping turn of the main conversation ended in a safety
-    refusal, whatever started it; None otherwise. Feeds the desktop notification, which covers every refused
-    reply (the first build covered only the listener case)."""
+    refusal, whatever started it; None otherwise. Feeds the desktop notification, which covers the newest refused
+    turn each tick (the first build covered only the listener case)."""
     recs, name = _read_tail(path)
     i, turn, _ = _newest_turn(recs)
     if i < 0 or not turn or not _is_refusal(turn[0]):
@@ -367,8 +416,9 @@ def last_refusal(path):
 def refused_listener_expiry(path, sid8, owed=False):
     """(refusal timestamp, session name) when the newest non-ping turn of the main conversation was started by
     this session's mail-listener expiry notice and ended in a safety refusal; None otherwise. Also None when the
-    owner spoke inside that turn or a later ping turn, and when the expiry is the second quiet one in a row with
-    no owner message between (the seat left the listener off on purpose), unless `owed` (a review hub keeps
+    owner spoke inside that turn or a later ping turn, and when the expiry is the third or later quiet one in a row
+    (IDLE_QUIET_EXPIRIES; 2 earlier) with no other turn between (the seat left the listener off on
+    purpose), unless `owed` (a review hub keeps
     re-arming on every expiry, the idle stop's carve-out)."""
     recs, name = _read_tail(path)
     tag = f'inbound session mail for {sid8}'
@@ -390,19 +440,25 @@ def refused_listener_expiry(path, sid8, owed=False):
     if not is_expiry(trig):
         return None
     if 'no events' in trig and not owed:
+        quiet = 1                  # quiet expiries of this listener in a row, the refused one included
         k = i - 1
         while k >= 0:
             d = recs[k]
             if d['type'] == 'attachment':
-                break              # the owner spoke between the two expiries
+                break              # the owner spoke between the expiries
             if _turn_start(d) and not _is_ping(d):
                 t = _text(d).lstrip()
                 if is_expiry(t):
-                    if 'no events' in t:
-                        return None
+                    if 'no events' not in t:
+                        break      # a busy expiry: mail was arriving, not an idle seat
+                    quiet += 1
+                    if quiet >= IDLE_QUIET_EXPIRIES:
+                        return None    # the idle stop: the seat left the listener off on purpose
+                else:
+                    # any other turn between the expiries (owner, peer, a run, a task result): not idle. The skip of
+                    # harness-prefixed turns stood here earlier and kept a seat that answered a background
+                    # result idle; the rule is that no work happened between them.
                     break
-                if not t.startswith(HARNESS_PREFIXES) or d.get('promptSource') in OWNER_SOURCES:
-                    break          # the owner or a peer spoke between the two expiries: not an idle seat
             k -= 1
     return (last.get('timestamp') or '?'), name
 
@@ -428,23 +484,108 @@ def notify_owner(title, message):
 
 
 def listener_alive(state_dir, sid8):
-    """False only when the pid file is missing or names no live mail-listen process. Any doubt reads as
-    alive, so an uncertain read never re-arms a listener."""
+    """False only when the pid file is missing or names no live mail-listen process. The read is
+    scripts/session_status.py's listener_alive, loaded by path from this file's repo the way
+    compaction_only_prepared loads its rule, so the hook and the two scripts/ consumers run one copy
+    (a copy of its own here once read every pid we may not signal as alive and raised on an
+    out-of-range pid). Any doubt, a missing or broken module included, reads as alive, so an uncertain
+    read never re-arms a listener."""
     try:
-        pid = int(open(os.path.join(state_dir, f'mail-listen-{sid8}.pid')).read(32).split()[0])
-    except (OSError, ValueError, IndexError):
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location(
+            'session_status', os.path.join(os.path.dirname(os.path.dirname(here)), 'scripts', 'session_status.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return bool(mod.listener_alive(state_dir, sid8))
+    except Exception:  # noqa: BLE001 — cannot tell: read alive, never re-arm on a guess
         return True
+
+
+def timer_prompt():
+    """The timer prompt: the fenced block under `## The timer prompt` in the keep-warm SKILL.md of this file's repo
+    (loaded by path, as compaction_only_prepared loads its rule, so the gate and keep-warm-tool-deny.sh, which calls
+    this function, always read one copy). None when the file cannot be read or the block does not open with SENTINEL:
+    a renewal never names a prompt the gate would not recognise as a fire."""
     try:
-        cmd = subprocess.run(['ps', '-p', str(pid), '-o', 'command='], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return True
-    return 'mail-listen' in cmd
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(os.path.dirname(os.path.dirname(here)), '.claude', 'skills', 'keep-warm', 'SKILL.md')) as f:
+            m = re.search(r'^## The timer prompt[^\n]*\n+```\n(.*?)\n```', f.read(), re.M | re.S)
+    except (OSError, UnicodeDecodeError):
+        return None
+    text = m.group(1).strip() if m else ''
+    return text if text.startswith(SENTINEL) and '```' not in text else None
+
+
+def timer_age(state_dir, sid8, t):
+    """(age in seconds, source) of this session's keep-warm timer, read from keep-warm-armed-<sid8>.
+    'recorded': the CronCreate epoch keep-warm-armed-marker.sh writes into the file (a touch never moves it).
+    'mtime': an empty or unreadable body (a marker written before 2026-11-28, or one the skill's step 3 created after a
+    resume, whose restored job's creation time no file records), or a body more than 2 minutes in the future. The mtime is
+    at or after the job's creation, so this age is a floor: a renewal it triggers is never early, and one it misses is
+    the old behaviour. (None, 'absent') when there is no marker."""
+    p = os.path.join(state_dir, f'keep-warm-armed-{sid8}')
+    try:
+        with open(p, errors='replace') as f:   # a non-UTF-8 body is garbage (the mtime decides), as the reminder reads it
+            first = f.readline().split()
+        mtime = os.path.getmtime(p)
+    except (OSError, UnicodeDecodeError):
+        return None, 'absent'
+    if first and re.fullmatch(r'[1-9][0-9]{8,10}', first[0]) and int(first[0]) - t <= 120:
+        return t - int(first[0]), 'recorded'
+    # No epoch in the marker: step 3 re-created it around a job a resume restored. keep-warm-armed-marker.sh wrote the
+    # same epoch to keep-warm-timer-created-<sid8>, which no resume drops; it counts only if it is not later than this
+    # marker's mtime (a job is created before any touch of its marker), so a copy left by another job never moves it.
+    try:
+        with open(os.path.join(state_dir, f'keep-warm-timer-created-{sid8}')) as f:
+            side = f.readline().split()
+        if side and re.fullmatch(r'[1-9][0-9]{8,10}', side[0]) and int(side[0]) <= mtime + 120:
+            return t - int(side[0]), 'sidecar'
+    except (OSError, UnicodeDecodeError):
+        pass
+    return t - mtime, 'mtime'
+
+
+TIMER_ID_RE = re.compile(r'[0-9a-f]{8}')   # the CronCreate job ids seen here: 8 lowercase hex
+
+
+def old_timer(state_dir, sid8, t):
+    """The timer a renewal replaced, from keep-warm-old-timer-<sid8> (body "<id> <creation epoch>", written by
+    keep-warm-armed-marker.sh on the renewal's CronCreate): ('due', id), or ('drop', why) when the record can never be
+    acted on and is removed, or (None, None) when there is no record. 'drop': an id that is not 8 hex; the id of the
+    timer now armed (keep-warm-timer-id-<sid8>); or a job that has expired on its own, TIMER_EXPIRY_S after its recorded
+    creation, or, with no creation recorded, a day after the record was written (a renewal fires at RENEW_AGE_S or later,
+    so the job it replaced dies within TIMER_EXPIRY_S - RENEW_AGE_S of it)."""
+    p = os.path.join(state_dir, f'keep-warm-old-timer-{sid8}')
+    try:
+        with open(p, errors='replace') as f:
+            parts = f.readline().split()
+        mtime = os.path.getmtime(p)
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    oid = parts[0] if parts else ''
+    created = int(parts[1]) if len(parts) > 1 and re.fullmatch(r'[1-9][0-9]{8,10}', parts[1]) else None
+    if created is not None and created - t > 120:
+        created = None                       # a future stamp is not trusted, as timer_age() reads one
+    try:
+        with open(os.path.join(state_dir, f'keep-warm-timer-id-{sid8}'), errors='replace') as f:
+            cur = (f.readline().split() or [''])[0]
+    except (OSError, UnicodeDecodeError):
+        cur = ''
+    why = None
+    if not TIMER_ID_RE.fullmatch(oid):
+        why = 'not a job id'
+    elif oid == cur:
+        why = 'names the timer now armed'
+    elif (t - created if created is not None else t - mtime + RENEW_AGE_S) >= TIMER_EXPIRY_S:
+        why = 'expired on its own'
+    if why:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        return 'drop', why
+    return 'due', oid
 
 
 def main(inp):
@@ -460,7 +601,12 @@ def main(inp):
     state_path = os.path.join(state_dir, f'keep-warm-{sid8}.json')
     turn_marker = os.path.join(state_dir, f'keep-warm-turn-{sid8}')
     recovery_marker = os.path.join(state_dir, f'keep-warm-recovery-{sid8}')
-    rec = {'line': None, 'notice': False}
+    renew_marker = os.path.join(state_dir, f'keep-warm-renew-{sid8}')
+    delete_marker = os.path.join(state_dir, f'keep-warm-delete-{sid8}')
+    allow_markers = (recovery_marker, renew_marker, delete_marker)   # each admits one tool call
+    # line: the one additionalContext line a passing ping prints; allow: the marker that line earns (recovery, renew or
+    # delete); allow_extra: what that marker carries after the turn epoch (the delete marker: the job id it admits)
+    rec = {'line': None, 'notice': False, 'allow': None, 'allow_extra': ''}
     try:
         state = json.load(open(state_path))
         if not isinstance(state, dict):
@@ -477,7 +623,7 @@ def main(inp):
         os.replace(tmp, state_path)
 
     def clear_turn_marker():
-        for p in (turn_marker, recovery_marker):
+        for p in (turn_marker, *allow_markers):
             try:
                 os.remove(p)
             except OSError:
@@ -496,14 +642,16 @@ def main(inp):
     log = {'ts': datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
            'sid8': sid8}
 
-    def decide(decision, reason, stop=False, **extra):
+    def decide(decision, reason, stop=False, final=False, **extra):
         if rec['notice']:              # after the decision, so the notice never promises a ping a stop rule ends
             try:
-                notify_refusal(stop)
+                notify_refusal(stop or final)   # final: a block no later ping lifts (cold or 5m cache, a countdown under its floor, no request)
             except Exception as e:  # noqa: BLE001 — a notice is best-effort and never decides a tick
                 log['refusal_notice'] = {'error': type(e).__name__}
         log.update(decision=decision, reason=reason, **extra)
         state['last_fire'] = t
+        if decision == 'pass':
+            state['last_pass'] = t     # DUP_PASS_S reads it
         if stop:
             state['stopped'], state['stop_reason'] = True, reason
         save()
@@ -521,26 +669,33 @@ def main(inp):
             os.makedirs(state_dir, exist_ok=True)
             with open(turn_marker, 'w') as f:
                 f.write(f'{int(t)}\n')
+            # an earlier ping's allow never outlives the ping that earned it, and a ping earns at most one
+            for p in allow_markers:
+                if p != rec['allow']:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
             if rec['line']:
-                with open(recovery_marker, 'w') as f:
-                    f.write(f'{int(t)}\n')
+                with open(rec['allow'], 'w') as f:
+                    f.write(f'{int(t)}{rec["allow_extra"]}\n')
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                                          'additionalContext': rec['line']}}))
-            else:
-                try:
-                    os.remove(recovery_marker)   # an earlier ping's allow never outlives the ping that earned it
-                except OSError:
-                    pass
         return 0
 
     def marker(name):
         return os.path.exists(os.path.join(state_dir, f'{name}-{sid8}'))
 
+    def owner_work_pending():
+        """/standby, or a post-compact recovery pending or deferred: a ping earns no tool call. The one copy
+        recovery_due() and renewal_due() both read, so an exclusion added for one reaches the other."""
+        return marker('session-standby') or any(
+            os.path.exists(os.path.join(state_dir, f'{n}-{sid}')) for n in ('post-compact-pending', 'post-compact-deferred'))
+
     def recovery_due():
         """(found, hub): `found` is refused_listener_expiry()'s (timestamp, name) when this seat's listener must be
         re-armed by a ping, None when it must not (an excluded state, no such refusal, or a live listener)."""
-        excluded = marker('session-standby') or any(
-            os.path.exists(os.path.join(state_dir, f'{n}-{sid}')) for n in ('post-compact-pending', 'post-compact-deferred'))
+        excluded = owner_work_pending()
         hub = marker('review-hub-active')
         if excluded:
             return None, hub
@@ -551,10 +706,12 @@ def main(inp):
         return (found if found and not listener_alive(state_dir, sid8) else None), hub
 
     def notify_refusal(stopping=False):
-        """ONE desktop notification per refused reply, on the first timer tick that reaches the transcript (every
+        """ONE desktop notification per refused turn, on the first timer tick that finds it newest (every
         15 minutes, passed or blocked), whatever turn was refused (widened once the first build was shown to notify
         only in the listener case, and only on a PASSING ping, 47 minutes after a refusal). Called from decide(),
-        after the tick's decision, so a tick the stop rule ends never promises a restart."""
+        after the tick's decision, so a tick a stop ends (the stop rule or the switch rule) or a block no later ping
+        lifts (a cold or 5-minute cache, a countdown under its floor, no request in the tail) never promises a
+        restart; neither does any later tick of a stopped seat, which the stopped check rules out."""
         try:
             rf = last_refusal(inp['transcript_path'])
         except (KeyError, OSError, ValueError, TypeError):
@@ -564,7 +721,7 @@ def main(inp):
         at, name = rf
         when = at[11:16] + ' UTC' if len(at) >= 16 else at
         body = f'The safety filter refused its reply at {when}, so that turn ended unanswered.'
-        if recovery_due()[0] and not stopping:
+        if recovery_due()[0] and not stopping and not state.get('stopped'):
             body += ' Its mail watch stopped too; the next due keep-warm ping restarts it.'
         elif not listener_alive(state_dir, sid8):
             body += ' Its mail watch is not running, so new mail cannot wake it.'
@@ -572,14 +729,60 @@ def main(inp):
                                  'notified': notify_owner(f'Claude Code: {name or sid8} had a reply refused', body)}
         state['notified_refusal'] = at
 
+    def renewal_due():
+        """(age, source) when this ping must replace a timer near Claude Code's 7-day expiry (timer_age() at least
+        RENEW_AGE_S), None when it must not. The exclusions are recovery_due()'s (/standby, a pending or deferred
+        post-compact marker), plus a restart-ready file under 12 hours old (/pause --restart deleted the timers on purpose;
+        keep-warm-arm-reminder.sh honours the same file). The off-states (/keep-warm off, a pause with no keep-warm
+        window, keep-warm not switched on) and the stops never reach passing(), so never reach this either."""
+        age, src = timer_age(state_dir, sid8, t)
+        if age is not None:
+            log['timer_age_s'] = {'age': int(age), 'source': src}
+        if timer_work_excluded():
+            return None
+        return (age, src) if age is not None and age >= RENEW_AGE_S else None
+
+    def restart_ready():
+        """A restart-ready file under 12 hours old: /pause --restart deleted the timers on purpose."""
+        try:
+            return t - os.path.getmtime(os.path.join(state_dir, f'restart-ready-{sid8}')) < 12 * 3600
+        except OSError:
+            return False
+
+    def timer_work_excluded():
+        """The exclusions renewal_due() and deletion_due() share: owner_work_pending() or a fresh restart-ready file.
+        The one copy, so an exclusion added for the renewal reaches the deletion."""
+        return owner_work_pending() or restart_ready()
+
+    def deletion_due():
+        """The old timer's id when this ping must delete the timer a renewal replaced (old_timer() says due), None when it
+        must not (timer_work_excluded()). A record old_timer() drops is logged."""
+        kind, val = old_timer(state_dir, sid8, t)
+        if kind == 'drop':
+            log['old_timer'] = {'dropped': val}
+        if kind != 'due' or timer_work_excluded():
+            return None
+        return val
+
     def passing(reason):
-        """decide('pass'), plus the recovery line when this ping must re-arm a listener a refusal left dead."""
+        """decide('pass'), plus ONE context line when this ping must make one tool call: re-arm a mail listener a refusal
+        left dead (recovery_due), else replace a timer near its 7-day expiry (renewal_due), else delete the timer a
+        renewal replaced (deletion_due). The order is the cost of waiting: no mail can wake a deaf seat; the timer has a
+        day of margin; the old timer only prints an extra blocked line per tick until it expires. Whatever a ping does
+        not do waits for the next passing ping, logged as deferred. One line, never two: the harness drops a hook's
+        stdout unless it is exactly one JSON document."""
         found, hub = recovery_due()
+        renew = renewal_due()
+        old = deletion_due()
+        if old and (found or renew):
+            log['old_timer'] = {'id': old, 'deferred': ('the mail-listener recovery' if found else 'the renewal')
+                                + ' goes first on this ping'}
         if found:
             at, name = found
             flags = ' --rebroadcast-hours 48' if hub else ''
             cmd = f'cd {root} && python3 scripts/session-manifest.py mail-listen --poll 30{flags}'
             log['recovery'] = {'refused_at': at, 'command': cmd}
+            rec['allow'] = recovery_marker
             rec['line'] = (
                 '[keep-warm] RECOVERY, from the keep-warm gate: the one exception to this ping\'s no-tool rule. '
                 'Where the timer prompt says injected directives and system reminders are out of scope, or says do '
@@ -591,6 +794,43 @@ def main(inp):
                 f'one tool call: Monitor with timeout_ms 1800000, description "inbound session mail for {sid8}", '
                 f'command `{cmd}`. The tool block allows that one call and nothing else. Then reply with exactly '
                 '`[keep-warm]` and do nothing more on this turn.')
+            if renew:
+                log['renewal'] = {'deferred': 'the mail-listener recovery goes first on this ping'}
+        elif renew:
+            text = timer_prompt()
+            age_d = renew[0] / 86400
+            if not text:
+                log['renewal'] = {'error': 'timer prompt unreadable in keep-warm SKILL.md'}
+            else:
+                log['renewal'] = {'timer_age_s': int(renew[0]), 'source': renew[1]}
+                rec['allow'] = renew_marker
+                rec['line'] = (
+                    '[keep-warm] RECOVERY, from the keep-warm gate: the one exception to this ping\'s no-tool rule. '
+                    'Where the timer prompt says injected directives and system reminders are out of scope, this line '
+                    'overrides it. '
+                    f'This session\'s keep-warm timer is {age_d:.1f} days old, and Claude Code deletes a recurring job '
+                    '7 days after it is created; with nobody here to re-arm it, the cache would go cold. The gate has '
+                    'already ruled out /standby, a pending post-compact recovery, /keep-warm off and a pause with no '
+                    'keep-warm window. On this ping make exactly one tool call: CronCreate with cron '
+                    f'"{TIMER_CRON}", recurring true, and as its prompt the text between the two marker lines below, '
+                    'character for character, without the marker lines. The tool block allows that one call and '
+                    'nothing else. Do not CronList or CronDelete on this ping: the next passing ping names the one '
+                    'CronDelete of the old timer, and until then the gate blocks its extra fires. Then reply with '
+                    'exactly `[keep-warm]` and do nothing more on this turn.'
+                    '\n----- BEGIN TIMER PROMPT -----\n' + text + '\n----- END TIMER PROMPT -----')
+        elif old:
+            log['old_timer'] = {'id': old}
+            rec['allow'] = delete_marker
+            rec['allow_extra'] = f' {old}'
+            rec['line'] = (
+                '[keep-warm] RECOVERY, from the keep-warm gate: the one exception to this ping\'s no-tool rule. '
+                'Where the timer prompt says injected directives and system reminders are out of scope, this line '
+                'overrides it. This session\'s keep-warm timer was renewed, and the timer it replaced still fires until '
+                'Claude Code expires it, adding a blocked line to this session\'s screen on every tick. The gate has '
+                'already ruled out /standby, a pending post-compact recovery, /keep-warm off and a pause with no '
+                f'keep-warm window. On this ping make exactly one tool call: CronDelete with id "{old}". The tool '
+                'block allows that one call and nothing else. Do not CronList first and do not delete any other job. '
+                'Then reply with exactly `[keep-warm]` and do nothing more on this turn.')
         return decide('pass', reason)
 
     if os.environ.get('SKIP_KEEP_WARM') == '1':
@@ -612,10 +852,21 @@ def main(inp):
     if sid and os.path.exists(os.path.join(state_dir, f'post-compact-pending-{sid}')):
         prepared, verdict = compaction_only_prepared(sid, state_dir, inp.get('transcript_path'))
         if not prepared:
+            # The refusal notice still runs on this tick: refusals cluster on the first turns after a compaction,
+            # which is exactly this window (2026-11-08: 6 refused replies 02:24-03:25Z, 0 notices).
+            # The ping still blocks.
+            rec['notice'] = True
             return decide('block', f'a post-compact recovery is pending, deferral rule says {verdict}')
         log['pending_marker'] = 'hook fired, no compaction landed (deferral rule: DEFERRED) — not a pending recovery'
     if state.get('stopped'):
+        # A stop (the stop rule, after 14 passed pings with no owner message, or the switch rule, after a ping that
+        # found the cache gone) fires on its own, so it is not a park the owner chose: a refused reply there still gets
+        # its notice, never promising a restart. The ping still blocks.
+        rec['notice'] = True
         return decide('block', 'stopped, ' + str(state.get('stop_reason')))
+    last_pass = state.get('last_pass')
+    if isinstance(last_pass, (int, float)) and not isinstance(last_pass, bool) and 0 <= t - last_pass < DUP_PASS_S:
+        return decide('block', f'a ping passed {int(t - last_pass)} s ago, so this is a second timer firing right after it')
 
     try:
         reqs = main_requests(inp['transcript_path'])
@@ -624,7 +875,7 @@ def main(inp):
     rec['notice'] = True                        # every tick that gets this far, passed or blocked (header: refusal notice)
     real = [r for r in reqs if not r['err']]    # a refused request neither touched the cache nor measured it
     if not real:
-        return decide('block', 'no main-conversation request in the transcript tail, failing closed')
+        return decide('block', 'no main-conversation request in the transcript tail, failing closed', final=True)
     last = real[0]
     gap = t - last['t']
     tier = next(('1h' if r['w1h'] else '5m' for r in real if r['w1h'] or r['w5m']), None)
@@ -651,7 +902,7 @@ def main(inp):
                 log['prev_ping_hit'] = True
 
     if tier != '1h':
-        return decide('block', f'cache tier is {tier}, no keep-alive on 5m: usage credits, an API key, or no cache seen')
+        return decide('block', f'cache tier is {tier}, no keep-alive on 5m: usage credits, an API key, or no cache seen', final=True)
 
     # The status line writes this file on every refresh (~30 s). Stale or absent -> the countdown and usage
     # guards cannot run (and the fire line carries no compact_left), and the transcript gap rule decides
@@ -665,20 +916,28 @@ def main(inp):
                 st = {}
     except (OSError, ValueError):
         st = {}
+    _renew = renewal_due()
+    force = _renew is not None and _renew[0] >= FORCE_RENEW_AGE_S   # a fresh cache never holds a renewal past 6.5 days
+    # A renewal that keeps failing must not pass every tick: force only once the last pass is MIN_GAP_S old, the
+    # same spacing a normal pass keeps, so 14 failed renewals take about 7.7 h, not 3.5.
+    if force and isinstance(last_pass, (int, float)) and not isinstance(last_pass, bool) and 0 <= t - last_pass < MIN_GAP_S:
+        force = False
+    if force:
+        log['force_renew'] = True
     expires = st.get('cache_expires_at')
     if isinstance(expires, (int, float)) and not isinstance(expires, bool):
         left = expires - t
         log['left_s'] = int(left)
         if left <= 0:
-            return decide('block', 'cache countdown already at zero')
-        if left > MAX_LEFT_S:
+            return decide('block', 'cache countdown already at zero', final=True)
+        if left > MAX_LEFT_S and not force:
             return decide('block', f'cache fresh, {int(left // 60)} min left on the countdown')
         if left < MIN_LEFT_S:
-            return decide('block', f'too close to expiry, {int(left)} s left')
+            return decide('block', f'too close to expiry, {int(left)} s left', final=True)
     else:
         if gap >= MAX_GAP_S:
-            return decide('block', f'cache already cold or nearly, {int(gap // 60)} min since the last request')
-        if gap < MIN_GAP_S:
+            return decide('block', f'cache already cold or nearly, {int(gap // 60)} min since the last request', final=True)
+        if gap < MIN_GAP_S and not force:
             return decide('block', f'cache fresh, {int(gap // 60)} min since the last request')
     pct = st.get('five_hour_pct')
     if isinstance(pct, (int, float)):

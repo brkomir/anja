@@ -61,6 +61,8 @@ Quoted phrases (entry added 2026-10-08): `.claude/skills/expert-review/SKILL.md`
 - guideline 7 (phantom consensus), its heading and a later clause: "unanimous agreement is the most dangerous failure mode" — `README.md` of wan-huiyan/agent-review-panel (line 271 at the commit above).
 - guideline 14 (convergence promotion): "Two personas independently finding the same issue promotes it one level" — line 89 of `engineering-team/skills/named-persona-adversarial-review/SKILL.md` (alirezarezvani) at the commit above.
 
+`.claude/skills/expert-review/references/debate-mode.md` (entry added 2026-12-15) carries two more short quotations from wan-huiyan/agent-review-panel, each credited in place, and the copy ships the file with them: "measured trade to watch" — its `CHANGELOG.md`, the v3.8.0 entry — and "which findings you are LEAST certain about" — its `prompt-templates.md` (line 187), both at the commit above.
+
 The rules around the quotations are this repository's own. The fuller consultation records for both systems are not in the copy.
 
 Adapted passage (entry added 2026-10-09): the `/meta learn` scoring table and its three distillation examples (`.claude/skills/meta/references/process-learn.md`, the durability, impact and scope section): adapted, nearly cell for cell, from `engineering-team/self-improving-agent/reference/promotion-rules.md`, with one row question from that directory's `agents/memory-analyst.md` (alirezarezvani; the passage was written here on 2026-04-18, and the only upstream version at that path before then is commit 50d37a5a5b of 2026-03-05, whose directory LICENSE carries the copyright line NOTICE gives for the passage), credited in place and headed by a source line in the copy (a fresh read traced the passage).

@@ -1,6 +1,6 @@
 ---
 name: seo-content-strategist
-description: "SEO and content strategy expert for SaaS: keyword research, content clusters, technical and on-page SEO, content calendars, AI search optimization (GEO, AEO, LLMO). Use when planning blog content, optimizing a page for search, implementing metadata, building a sitemap, writing SEO copy, or optimizing for ChatGPT, Perplexity and Google AI Overviews."
+description: "SEO and content strategy for SaaS: keyword research, content clusters, technical and on-page SEO, content calendars, AI search (GEO, AEO). Use when planning blog content, optimizing a page for search, metadata, a sitemap, SEO copy, or visibility in ChatGPT, Perplexity and Google AI Overviews."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

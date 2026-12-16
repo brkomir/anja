@@ -1,13 +1,14 @@
 ---
 name: working-plan
-description: Update the session working plan to the current state change and render it WHOLE, per the codified display rule. Use when the owner asks to see the plan, or when the plan itself is the question rather than the session's position — the fast path to "show me the plan". Full is the default since 2026-09-13; `--light` renders the last 10 live-items rows in FILE order instead. Owner-invoked.
+anja: writes
+description: "Bring this session's working plan (plans/session-<id>-<date>.md) up to date, then render the whole plan in the reply: every live item, the review ledger, dated history, standing constraints, whether the session can close, and what needs the owner versus what runs without him; `--light` shows only the last 10 live items plus that split. Use when the owner wants the full plan, every row and its history; the typed words \"show me the plan\" get the short table instead, and /summary covers the session's overall position. Owner-invoked."
 ---
 
 # /working-plan — update the plan, then show it the codified way
 
 The plan has a codified way to be presented on request, and this command both updates it and
 shows it that way. Two acts, always both, in this order: **UPDATE** the session working plan to the
-current state change, then **SHOW** it per the codified display rule.
+current state change, then **SHOW** it — the WHOLE plan by default (§ The WHOLE plan is the DEFAULT render), composed in the reply as the display rule requires.
 
 **Carries its own marker `[working-plan]`** — the mode marker is visible: every reply is marked, so one-shot no longer means unmarked. Still one-shot like `/summary`, not a flow.
 
@@ -29,8 +30,9 @@ with a dated block, never delete a row.
 
 **This command is NOT redundant — it is the cheap path.**
 `/summary` pays for a fleet-wide git derivation, an owner-decision-queue rebuild and a mail
-peek before it gets to the plan; `/working-plan` skips all of that and answers *"show me the
-plan"* directly. Reach for this one when the plan is the question, and `/summary` when the
+peek before it gets to the plan; `/working-plan` skips all of that and renders the whole plan
+directly (the typed phrase *"show me the plan"* gets the short table, row above). Reach for this
+one when the plan is the question, and `/summary` when the
 session's position is.
 
 ## Process

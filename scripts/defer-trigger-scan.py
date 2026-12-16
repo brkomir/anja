@@ -86,6 +86,20 @@ import os, re, sys, json, subprocess, fnmatch, shlex, signal, time, bisect, temp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODO = os.path.join(ROOT, "todo.txt")
+# Grafts `git blame -S` reads when dating todo.txt lines: a commit that restored the tracker after an
+# accidental mass deletion is blamed as if its parent were the commit before that deletion, so every
+# restored line keeps its pre-deletion blame. NOT --ignore-revs-file: that maps lines through the
+# ignored commit's diff, and a deletion's diff squeezes tens of thousands of lines into a handful, so git
+# guesses (measured once: most restored lines blamed to a commit whose todo.txt held none of them).
+# Accepted knowing it makes scans louder; measured against a plain blame, both scan sets matched the
+# ground truth.
+BLAME_GRAFTS = os.path.join(ROOT, "scripts", "defer-trigger-scan.blame-grafts")
+# The effect pin: (restoring commit, a todo.txt line it restored, the commit that first wrote that line).
+# Immutable history, so it never rots: with the graft the line blames to the third value, without it to
+# the first. The values below are placeholders: put one real pair from your own grafts file here, or
+# the self-test's graft-effect arm reports FAIL.
+BLAME_GRAFT_PIN = ("0000000000000000000000000000000000000000", 1,
+                   "1111111111111111111111111111111111111111")
 
 AUTO_KINDS = {"date","file-exists","dep-version","lines","git-clean","git-dirty",
               "grep-present","grep-absent","commit-touches","exit-zero","on-ref"}
@@ -231,6 +245,13 @@ _COMMITS = None    # [(sha, commit-time, [files])] from the SAME git-log pass �
 _LATCH_CACHE = {}  # {pathspec-tuple: sorted commit-times touching it} — one pass per distinct pathspec
 
 
+def _blame_cmd():
+    """The one blame invocation. A missing BLAME_GRAFTS file makes git exit 128 ("reading graft
+    file ... failed"), so every row reads 'no blame date' (an instrument failure, loud) rather
+    than silently reverting to the restore-era dates."""
+    return ["git", "blame", "--line-porcelain", "-S", BLAME_GRAFTS, "--", TODO]
+
+
 def _blame_line_ts():
     """Per-line committer-time of todo.txt via ONE `git blame --line-porcelain` pass.
     An uncommitted line blames to the 0000000 boundary with a now-ish time -> reads
@@ -238,7 +259,7 @@ def _blame_line_ts():
     global _BLAME_TS
     if _BLAME_TS is None:
         _BLAME_TS = {}
-        r = _run(["git", "blame", "--line-porcelain", "--", TODO])
+        r = _run(_blame_cmd())
         if r.returncode == 0:
             sha_ts, cur_sha, cur_line = {}, None, None
             for ln in r.stdout.split("\n"):
@@ -1244,7 +1265,7 @@ def self_test():
     # that the unique rule DOES close the multi-hit case. ⛔ Both run over a PLANTED tracked
     # set, never the repo's: a fixed literal (`docs/architecture.md`, one tail-match until
     # 2026-10-10) went RED the day a second copy was tracked, and a fixture chosen out of the
-    # tracked set needs a second copy of this rule to choose it ( that copy
+    # tracked set needs a second copy of this rule to choose it (an earlier such copy
     # disagreed with the real pipeline on `.gitignore` tails and on paths carrying a
     # negation-marker word). The tails start `scripts/`, a real root directory by construction
     # (this file lives there), so each reads as a root-relative citation: the founding shape.
@@ -1598,8 +1619,48 @@ def self_test():
     help_ok = (_code == 0 and "Usage:" in _buf.getvalue())
     print(f"  [{'PASS' if help_ok else 'FAIL'}] --help prints usage and exits 0 (exit {_code})")
     fails += (0 if help_ok else 1)
+    # Blame graft arms (2026-11-09). (1) the blame call carries -S with that file; (2) every line is
+    # "<child> <parent>", full shas naming commits, the parent a strict ancestor of the child's own
+    # parent, because git SILENTLY ignores a graft it cannot resolve (measured: rc 0, no effect);
+    # (3) the EFFECT: the pinned restored line blames to its real author through _blame_cmd()'s
+    # graft, and to the restore without it, so a git that stopped honouring -S grafts reds here.
+    # Needs full history, like the on-ref arms above (meta-hygiene has it).
+    checks += 1
+    _bc = _blame_cmd()
+    _wired = "-S" in _bc and _bc[_bc.index("-S") + 1] == BLAME_GRAFTS
+    print(f"  [{'PASS' if _wired else 'FAIL'}] blame passes -S {os.path.relpath(BLAME_GRAFTS, ROOT)}")
+    fails += (0 if _wired else 1)
+    checks += 1
+    _pairs, _bad = [], []
+    if os.path.isfile(BLAME_GRAFTS):
+        for _ln in open(BLAME_GRAFTS, encoding="utf-8"):
+            _s = _ln.split("#", 1)[0].strip()
+            if not _s:
+                continue
+            _pairs.append(_s)
+            _p = _s.split()
+            if len(_p) != 2 or not all(re.fullmatch(r"[0-9a-f]{40}", x) for x in _p) or \
+                    any(_run(["git", "cat-file", "-e", f"{x}^{{commit}}"]).returncode != 0 for x in _p) or \
+                    _run(["git", "merge-base", "--is-ancestor", _p[1], f"{_p[0]}^^"]).returncode != 0:
+                _bad.append(_s)
+    _grafts_ok = bool(_pairs) and not _bad
+    _why = "" if _grafts_ok else (" — bad: " + (", ".join(_bad) if _bad else "file missing or empty"))
+    print(f"  [{'PASS' if _grafts_ok else 'FAIL'}] blame grafts: {len(_pairs)} line(s), each two full shas "
+          f"naming commits, the parent below the child's own parent{_why}")
+    fails += (0 if _grafts_ok else 1)
+    checks += 1
+    _pc, _pl, _pw = BLAME_GRAFT_PIN
+    def _pin_blame(cmd):
+        r = _run(cmd[:2] + ["--porcelain", "-L", f"{_pl},{_pl}"] + cmd[3:-2] + [_pc, "--", "todo.txt"])
+        return r.stdout.split(" ", 1)[0] if r.returncode == 0 else f"rc {r.returncode}"
+    _with, _without = _pin_blame(_bc), _pin_blame(["git", "blame", "--line-porcelain", "--", TODO])
+    _eff = (_with == _pw and _without == _pc)
+    print(f"  [{'PASS' if _eff else 'FAIL'}] graft effect: todo.txt:{_pl} at {_pc[:10]} blames to "
+          f"{_with[:10]} (expected {_pw[:10]}), {_without[:10]} without the graft (expected {_pc[:10]})")
+    fails += (0 if _eff else 1)
     # 71 -> 73: the two outside-meta arms (2026-09-30). 73 -> 74: the --help arm (2026-10-04).
-    SELF_TEST_FLOOR = 74
+    # 74 -> 77: the three blame graft arms (2026-11-09).
+    SELF_TEST_FLOOR = 77
     if checks < SELF_TEST_FLOOR:
         print(f"  [FAIL] self-test floor: only {checks} checks ran, expected >= {SELF_TEST_FLOOR} "
               f"— arms were deleted or the harness short-circuited; a green here would be vacuous")

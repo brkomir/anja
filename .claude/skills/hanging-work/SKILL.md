@@ -1,6 +1,7 @@
 ---
 name: hanging-work
-description: Quick end-of-session audit to catch anything left undone. Use before /wrap when unsure if open threads (deferrals, half-finished fixes, missing tests) are still hanging.
+anja: writes
+description: Quick end-of-session scan that lists what is still undone (unpushed or uncommitted work, failing tests or type checks, red CI, deferred todo.txt items whose blocker has cleared, review findings with no recorded follow-up). Use before /wrap, the full session close, when unsure whether open threads are still hanging.
 ---
 
 # Hanging Work Check

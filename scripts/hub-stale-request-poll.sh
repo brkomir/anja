@@ -73,6 +73,68 @@ case "$THRESHOLD_MIN" in
     printf '🔴 STALENESS POLLER MISCONFIGURED — HUB_STALE_MIN=%s is not an integer.\n   The alarm is DEAD until this is fixed; silence below means nothing.\n' "$THRESHOLD_MIN"
     exit 0 ;;
 esac
+# ── THIRD AXIS: reviewer notes that no expert memory carries yet ──────────────────────────
+# WHY (2026-11-12): each lens ends its hand-back
+# with a Memory Update block, and those reach the experts' memory files only when someone runs
+# wrap-memory-update-persist.py --apply. The hub's 2026-07-20 checkpoint cadence was a written,
+# soft rule and was skipped for 10 days: 971 blocks piled up between the 2026-11-02 and
+# 2026-11-12 wraps, and the wrap-time count (wrap-reconcile.mjs) could not even read the
+# transcript that night. This axis is an alarm in place of another written rule.
+# It REPORTS only; it never runs --apply (a poller writing shared memory files
+# would leave uncommitted appends nobody asked for).
+# COST: the count reads every helper transcript of this session (49-55 s on 2026-11-12, 1,842
+# blocks), so it runs at most once per HUB_MU_EVERY_MIN (60), keyed on a stamp file that
+# outlives a Monitor re-arm. Silent below HUB_MU_ALARM_AT (50: a few verdict batches).
+# Same fail-loud contract as the two axes below it: no summary line from the tool = BLIND, and a BLIND clears the stamp so the next tick checks again.
+MU_AT="${HUB_MU_ALARM_AT:-50}"
+MU_EVERY="${HUB_MU_EVERY_MIN:-60}"
+mu_ok=1
+for mu_v in "$MU_AT" "$MU_EVERY"; do
+  case "$mu_v" in ''|*[!0-9]*|??????????*) mu_ok=0 ;; esac
+done
+if [ "$mu_ok" -eq 0 ]; then
+  printf '🔴 NOTES AXIS MISCONFIGURED — HUB_MU_ALARM_AT=%s and HUB_MU_EVERY_MIN=%s must be integers.\n   The unsaved-notes alarm is DEAD until this is fixed.\n' "$MU_AT" "$MU_EVERY"
+else
+  MU_SID="${CLAUDE_CODE_SESSION_ID:-}"
+  MU_STAMP="${HUB_MU_STAMP:-.claude/state/hub-mu-alarm-${MU_SID:0:8}.stamp}"
+  # The last reading, "<epoch> <count>" or "<epoch> BLIND", for review-queue.py's hub status: the
+  # owner sees the count in the hub's end-of-turn queue line, and a reading older than 2 h there
+  # says this axis is not running (added 2026-11-13: until then the alarm warned only the hub).
+  MU_LAST="${HUB_MU_LAST:-.claude/state/hub-mu-last-${MU_SID:0:8}.txt}"
+  mu_last=0
+  [ -f "$MU_STAMP" ] && mu_last=$(cat "$MU_STAMP" 2>/dev/null)
+  mu_now=$(date -u +%s)
+  # A stamp that is not digits, has 11+ digits, or lies in the future reads as no stamp: kept, it
+  # would hold this axis silent until the clock passed it (forever, for a 20-digit value).
+  case "$mu_last" in ''|*[!0-9]*|???????????*) mu_last=0 ;; esac
+  [ "$mu_last" -gt "$mu_now" ] && mu_last=0
+  if [ $(( mu_now - mu_last )) -ge $(( MU_EVERY * 60 )) ]; then
+    printf '%s\n' "$mu_now" > "$MU_STAMP" 2>/dev/null
+    mu_raw=$(python3 "${HUB_MU_TOOL:-scripts/wrap-memory-update-persist.py}" 2>&1)
+    # Anchored at column 0: the per-entry rows above the summary carry lesson titles, which can
+    # quote this sentinel, so an unanchored match let a crash after such a row read as a summary.
+    mu_sum=$(printf '%s\n' "$mu_raw" | grep -E '^[0-9]+ block\(s\) found' | tail -1)
+    if [ -z "$mu_sum" ]; then
+      rm -f "$MU_STAMP"   # BLIND is re-checked on the next tick, not an hour later, like the other axes
+      printf '%s BLIND %s %s\n' "$mu_now" "$MU_EVERY" "$MU_AT" > "$MU_LAST" 2>/dev/null
+      printf '🔴 NOTES AXIS BLIND — wrap-memory-update-persist.py did not print its summary line.\n   Silence about unsaved reviewer notes means nothing right now. First lines:\n%s\n' \
+        "$(printf '%s' "$mu_raw" | head -3)"
+    else
+      mu_n=$(printf '%s' "$mu_sum" | grep -oE '[0-9]+ missing' | grep -oE '[0-9]+')
+      if [ -z "$mu_n" ]; then
+        rm -f "$MU_STAMP"
+        printf '%s BLIND %s %s\n' "$mu_now" "$MU_EVERY" "$MU_AT" > "$MU_LAST" 2>/dev/null
+        printf '🔴 NOTES AXIS BLIND — the summary line carried no missing count.\n'
+      else
+        printf '%s %s %s %s\n' "$mu_now" "$mu_n" "$MU_EVERY" "$MU_AT" > "$MU_LAST" 2>/dev/null
+      fi
+      if [ -n "$mu_n" ] && [ "$mu_n" -ge "$MU_AT" ]; then
+        printf '🟡 %s REVIEWER NOTES NOT SAVED (alarm at %s): no expert memory carries them yet.\n   Run python3 scripts/wrap-memory-update-persist.py --apply, then commit the appended shards.\n' "$mu_n" "$MU_AT"
+      fi
+    fi
+  fi
+fi
+
 LOOP_BLOCK=""
 # ── SECOND AXIS: peers holding the last word ──────────────────────────────────────────────
 # ⛔ EVERYTHING ABOVE MEASURES ONE AXIS AND IT IS THE BIASED ONE. The closure scan keys on the

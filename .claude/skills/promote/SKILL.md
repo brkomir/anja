@@ -1,9 +1,10 @@
 ---
 name: promote
-description: Promote dev (or a hotfix branch cut from main) to production by pull request — preconditions (source on GitHub, migrations on production, no open promote), the full local main gate, the PR and its full CI run, the owner's explicit "merge it" for the exact head sha (or the owner's advance go bound to that head, merged once its CI conditions all read green), a MERGE commit, then dev brought back in line with main so the next promote is not blocked, and the hand-off to /push's deploy verification, then step 9's post-deploy watch, all-clear and owner-gated rollback (absorbed /deploy 2026-10-02). Use when the owner asks to promote, to ship dev to production, or to merge dev into main; also when asked how deploy-ready the queue is or to arm a launch window. The merge is owner-gated; opening the PR is not.
+anja: never
+description: Promote dev (normally through a release/<date> branch cut from dev in its own worktree, or a hotfix branch cut from main) to production by pull request — preconditions (source on GitHub, migrations on production, no open promote), the full local main gate, the PR and its full CI run, the owner's explicit "merge it" for the exact head sha (or the owner's advance go bound to that head, merged once its CI conditions all read green), a MERGE commit, then dev brought back in line with main so the next promote is not blocked, and the hand-off to /push's deploy verification, then step 9's post-deploy watch, all-clear and owner-gated rollback (absorbed /deploy 2026-10-02). Use when the owner asks to promote, to ship dev to production, or to merge dev into main; also when asked how deploy-ready the queue is or to arm a launch window. The merge is owner-gated; opening the PR is not.
 ---
 
-# Promote — `dev` → `main` by pull request
+# Promote — `dev` (normally through a `release/<date>` branch) → `main` by pull request
 
 `main` is production and moves by a merged pull request, a hotfix included — the one exception is the EMERGENCY override: `/push --emergency` pushes a branch cut from `main` that never merged `dev` straight to `main`, only on the owner's yes to `/push --emergency` step 0's named EMERGENCY question for that sha, never `dev`'s work (see § Not this command). **The MERGE is the production deploy**:
 `<your deploy host>` builds `main` the moment it moves, before any CI on the merge commit finishes. So the gate is
@@ -124,6 +125,57 @@ reads `PROD-ENV: NOT-CHECKED`, which only warns; reasoned from the code, not yet
 run on a real hotfix), then run every step from that worktree with each literal `dev` replaced by the branch name —
 except step 0's migration gate, which runs from the shared checkout (the bullet under step 0).
 
+**Release-branch source — the normal route.**
+A release goes out from `release/<YYYY-MM-DD>`, cut from `dev` at one commit, in its OWN worktree,
+so `dev` stays open for every other session: no fleet hold on `dev` pushes (step 1's hold exists because
+a `dev` push moves a `dev`-headed PR; this PR's head is the release branch), and another session's work
+cannot stop a gate run part-way.
+
+- **Cut** from the shared checkout, at a sha you name: `git worktree add -b release/<date> <path> <dev-sha>`
+  (never a bare `git worktree add`, which cuts from HEAD). Then `/push` 0c in it and copy `<your deploy host's project-link file>`,
+  as for a hotfix source above.
+- **Run every step from that worktree with each literal `dev` replaced by `release/<date>`**, except: step 0's
+  migration gate (shared checkout, `--head release/<date>`, without `--db`, as for a hotfix: `/push` 0b says
+  why), and step 7, which runs on `dev` in the shared checkout as written. When the branch carries a fix
+  `dev` lacks, `main` holds it after the merge, so step 7 takes its hotfix path (2026-12-14:
+  "bring dev in line with main (hotfix)"); with no fix on the branch, its plain path.
+- **Every release fix is a commit on the branch**, made in the worktree, sent to the review hub like any
+  commit. Never on `dev` for this release: a `dev` commit reaches production at the next release.
+- **The branch push** (`PREPUSH_PROMOTE=1 git push origin release/<date>`, literal) starts no GitHub run by
+  itself (test.yml runs on `main` and `dev` pushes, on pull requests into either, and on a manual dispatch); the pull
+  request into `main` runs the full suite.
+- **The push right after step 1 passes skips the repeat.** On rc 0
+  `promote-precheck.sh` writes a pass record for `H_PRE` in the git common dir, and every gating run clears it
+  first. A push whose every ref line sends exactly `H_PRE` to that `release/*` branch, within 6 hours of the
+  pass, skips only the two tiers the precheck ran on that commit: the LIGHT gate (the client-bundle leak
+  guard, tsc, lint errors, unit and the security greps) and the no-spec gate build, each announced (`LIGHT gate
+  skipped: a pass record names this exact commit <sha>, dated <time> …`) and each push logged as a `release-pass-skip` row in
+  the push guard's log. Still run: the push lock, the clean copy, the secret-value scan, every
+  path-gated arm, the lint-warning ratchet and the changed browser specs (the precheck runs neither). Any other
+  push (another sha, no record, an older one, or `PREPUSH_LIGHT` / `PREPUSH_DEFER_SLOW_TIERS` set to anything
+  but 1) runs the full non-main gate and prints `release push: no skip (<why>)`. Never on `main` or `dev`.
+  The pre-push hook, `scripts/promote-precheck.sh` and the release-pass helper that do this are not in this copy.
+- **GitHub unit tests before the pull request** (one
+  unit-only run per release head): with the branch on GitHub at `H_PRE`, start
+  `gh workflow run test.yml --ref release/<date> -f unit_only=true`, find it with
+  `gh run list --workflow test.yml --branch release/<date> --event workflow_dispatch --json
+  databaseId,headSha,status,conclusion` (never assume it started; use only the run whose `headSha` is `H_PRE`,
+  since the list also holds earlier heads' runs), and open the PR (step 3) only when it and step 1 are both
+  green. The precheck and a push cannot overlap (both take the hook's push lock), so the usual order is step 1,
+  then the push of `H_PRE` (no LIGHT gate; its changed browser specs still run, above), then this run: for a fix
+  head the run follows step 1, about 24 minutes more. A first head cut at a commit `origin/dev` already holds
+  can go the other way: pushed before step 1, its LIGHT gate and browser specs have nothing to check (no file
+  differs from `origin/dev`), and this run then goes beside step 1.
+- **The deploy host's preview of a `release/*` branch can fail by design:** where a secret the build checks is set for production
+  and the `dev` preview only, the build check stops a release-branch preview. It is not a
+  required check (`ci-gate (main)` is the one). Two steps do read it: step 5's PREVIEW ROUTE CHECK, when the
+  range moves the web framework's version (that release cannot use this route until the preview builds: ask the owner whether to
+  scope that secret to `release/*` previews, or run that release from `dev`), and iron rule
+  1(b)(2)'s statuses read (name the deploy host's failing status in the binding reply). Expected red otherwise; never add
+  the secret to another environment without the owner's word.
+- **After step 7:** remove the worktree by its exact path (`git worktree remove <path>`); the branch stays
+  on GitHub as the release's record (`delete_branch_on_merge` is false, read in step 0).
+
 ### 0. Preconditions — read, never assume. Any failure stops the promote.
 
 ```bash
@@ -139,9 +191,12 @@ gh api "repos/{owner}/{repo}/branches/main/protection" --jq '.required_status_ch
 node scripts/promote-migration-gate.mjs --base origin/main --head dev --db
 ```
 
-- **`dev` not on GitHub, or local ahead** → `git push origin dev` (literal), in its own background call
+- **`dev` not on GitHub, or local ahead** → `PREPUSH_PROMOTE=1 git push origin dev` (literal), in its own background call
   as `/push` D2 runs it. A promote's own `dev` pushes are part of the owner's promote request.
   The pre-push LIGHT gate runs.
+  `PREPUSH_PROMOTE=1` keeps the hook-liveness check (Layer 3) that an ordinary `dev` push skips
+  on this push's own range. What covers every hook since production is step 1: `promote-precheck.sh`
+  gates `origin/main..dev` as a push to `main`, so Layer 3 runs there over the hooks earlier `dev` pushes skipped.
   The FIRST push of `dev` was put to the owner as a yes/no. If GitHub's
   `dev` is ever deleted, re-creating it is the same yes/no (the STOP lines in the blocks below).
 - **`dev` lacks `main`'s tip** → bring it in line first (step 7's procedure); strict protection
@@ -169,6 +224,18 @@ node scripts/promote-migration-gate.mjs --base origin/main --head dev --db
   when there is one, a de-queue notice (`migrations.md` § DE-QUEUE ANY PEER SESSION HOLDING THE SAME
   APPLY). Then re-run the gate. The gate's printed remedy says the same.
 
+### 0b. A time-keyed feature's instants — T0, only while `main` does not declare them
+
+For a feature the product switches on at a stored instant: a SHOWN instant (`<YOUR_SHOWN_INSTANT>`) and a
+COUNTING instant (`<YOUR_COUNTING_INSTANT>`), both in `<your constants file>`. Only while `origin/main` does not declare them (`git show origin/main:<your constants file> | grep -c '^export const <YOUR_COUNTING_INSTANT> = '` reads 0; once it reads 1 this step is inert, and a later move of the counting instant, steps 8 and 9, moves `<YOUR_COUNTING_INSTANT>` alone, never `<YOUR_SHOWN_INSTANT>`), the first act before step 1 is ONE commit
+on `dev` that moves both, made right then; its time is T0. `<YOUR_SHOWN_INSTANT>` = T0; `<YOUR_COUNTING_INSTANT>` =
+T0 + 4 hours (UTC, `Z` form), or T0 + 12 hours when the owner will not be reachable within about 2 hours of CI
+going green (then ask step 1's hold for no `dev` push until the all-clear or T0 + 12 hours). Every return to step 1 before that merge re-sets both from a new T0. When the PR opens, ask the owner for
+an advance go (iron rule 1b), since the owner's "merge it?" has come at about T0 + 1:30 to 1:45. Send the T0 commit to the review hub in the same turn as the commit (every re-set's commit too): until a ledger row names it, step 5's re-check lists it NOT SENT, which fails rule 1b's condition (4), and past the 6-hour grace it refuses. The rule starts with the
+release; the 4-hour window and the T0 scheme came out of a design review.
+The precheck refuses a value too close (exit 6); a missed window never re-opens a live instant before the
+feature's merge.
+
 ### 1. The full main gate, locally — and a fleet hold on `dev` pushes
 
 `/push` § 1b's write-hold applies: ARM early, GO-QUIET for the run, and ask the fleet for **no `dev`
@@ -190,7 +257,7 @@ build never see peers' uncommitted files; under `SKIP_PREPUSH_SNAPSHOT=1` they r
 before), so it certifies that sha itself — which is why a later sha is a different, ungated claim: `dev` takes a peer commit every ~90 seconds, and a sha read later
 can be one the gate never checked. rc 0 with a 40-hex `H_PRE` ⇒ go on. rc 3 ⇒ "nothing to promote"
 ONLY together with the precheck's own line saying so; rc 3 alone is not unique under `set -euo
-pipefail`. Empty `H_PRE`, or anything else but rc 4 ⇒ fix first; the hook's code wins when both arms fail.
+pipefail`. rc 6 ⇒ step 0b (a new T0), then this step again. Empty `H_PRE`, or anything else but rc 4 ⇒ fix first; the hook's code wins when both arms fail.
 
 **rc 4 ⇒ the review gate REFUSED** — ONLY together with a `REVIEW-COVERAGE-GATE: REFUSED` line (the
 precheck's precedence then says the hook and the migration gate passed). rc 4 beside any other
@@ -242,15 +309,15 @@ past the tool's foreground cap, `/push` D2), with the `H_PRE` you read in the `H
 
 ```bash
 [ "$(git rev-parse dev)" = "<H_PRE>" ] || { echo "STOP: dev moved past H_PRE — re-run step 1 at the new tip"; exit 1; }
-git push origin dev > <scratch>/dev-push.txt 2>&1; echo "rc=$?" >> <scratch>/dev-push.txt
+PREPUSH_PROMOTE=1 git push origin dev > <scratch>/dev-push.txt 2>&1; echo "rc=$?" >> <scratch>/dev-push.txt
 ```
 
 Then `/push` D3's ancestry check on `H_PRE`, and in the same call `git fetch origin && [ "$(git rev-parse
 origin/dev)" = "<H_PRE>" ]`: anything else means a commit rode along between the check and the push, so
-re-run step 1 BEFORE step 3 opens the PR (step 5's head check catches it only after a full PR CI run). Never the `<H_PRE>:refs/heads/dev` refspec form: auto mode
-denied it on the first real promote (2026-09-30, cause not isolated; the plain `git push origin dev`
-passed later), the pre-push hook gates HEAD and the working tree, not the sha you name, and an empty paste
-turns it into `:refs/heads/dev`, which DELETES `dev` on GitHub and closes the open promote PR.
+re-run step 1 BEFORE step 3 opens the PR (step 5's head check catches it only after a full PR CI run). Never the `<H_PRE>:refs/heads/dev` refspec form: push `dev` by name
+while its tip is the certified sha, and an empty paste turns the refspec into `:refs/heads/dev`, which DELETES
+`dev` on GitHub and closes the open promote PR. Auto mode denied it on the first real promote (2026-09-30,
+cause not isolated; the plain `git push origin dev` passed later).
 
 ### 2. What goes live besides code — `node scripts/deploy-env-drift.mjs --domain <your production domain>`
 
@@ -271,7 +338,7 @@ gh pr create --base main --head dev --title "promote: dev → main ($N commits)"
 ```
 
 The body: the commit count, `H_PRE`, the migration gate's lines, the env var NAMES going live (never a
-value), and one line per risky change area you know of.
+value), both instants' values when step 0b moved them, and one line per risky change area you know of.
 
 ### 4. Watch the PR's CI — arm it in the same turn, in the background
 
@@ -293,8 +360,8 @@ V=$(gh pr checks <n> --json name,bucket --jq '[.[] | select(.name == "ci-gate (m
   gets no pull-request run. STOP and say which.
 - empty, or any other value → `gh` errored or the shape changed; STOP and re-read, never treat it as
   `absent` or `pending`.
-- `fail`, `cancel`, `skipping` → not green. FIRST list every job that is not green in one command, `gh pr checks <n> --json name,bucket,event --jq '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket)\t\(.event)\t\(.name)"'`, and fix none until all are listed. The `ci-gate` lines are verdicts, not jobs. Every `fail` and `cancel` line is final once `V` reads `fail` or `cancel` (ci-gate starts only after all its inputs end), so fix those; a `cancel` is a job that never finished, so read its log before calling it code. A `pending` line is a job ci-gate does not read (coverage, meta-hygiene) or the `dev` push run: read it again just before the fix push, because that push cancels it (`test.yml` concurrency) (on 2026-10-29 two were fixed and knip was missed, a whole CI cycle lost). Then disposition each red job as `/push` § 6 does for a
-  push-to-main run (whose code, known flake or new), fix on `dev`, push `dev`; the PR re-runs, and the
+- `fail`, `cancel`, `skipping` → not green. FIRST list every job that is not green in one command, `gh pr checks <n> --json name,bucket,event --jq '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket)\t\(.event)\t\(.name)"'`, and fix none until all are listed. The `ci-gate` lines are verdicts, not jobs. Every `fail` and `cancel` line is final once `V` reads `fail` or `cancel` (ci-gate starts only after all its inputs end), so fix those; a `cancel` is a job that never finished, so read its log before calling it code. A `pending` line is a job ci-gate does not read (coverage, meta-hygiene) or the `dev` push run: read it again just before the fix push, because that push cancels it (the CI workflow's concurrency setting) (on 2026-10-29 two were fixed and knip was missed, a whole CI cycle lost). Then disposition each red job as `/push` § 6 does for a
+  push-to-main run (whose code, known flake or new), fix on `dev`, push `dev` as step 1 does (`PREPUSH_PROMOTE=1 git push origin dev`, its own background call); the PR re-runs, and the
   certified head is now a new one, so go back to step 1.
 
 ### 5. Ask the owner — one message, only when `V` is `pass`, then stop
@@ -353,6 +420,9 @@ answer: the framework's action-not-found response on the page, 404 or 409). Quot
 `PASS` is no "merge it?" until it is fixed (the escape hatch is the framework setting that turns the rewrite off, which moves the
 head: back to step 1); `NOT-CHECKED` means unmeasured, never clean. End on the question:
 **merge PR #<n> at `<H short>` into production?** Nothing runs until the owner answers.
+It asks the owner to approve, so the reader rule covers it and nothing in that rule exempts it:
+a fresh reader (not you, not the review hub) reads the final message
+with the gate output it quotes, and the owner gets those bytes unchanged; only the owner's typed "no reader" waives it, for that message.
 
 **With an advance go bound to `H` (iron rule 1b):** check every one of its conditions against this message's own readings,
 after re-running `node scripts/deploy-env-drift.mjs --domain <your production domain>` in this turn (step 2's reading predates the CI wait; anything but
@@ -371,11 +441,15 @@ PROCEEDING line: a hold or a CHANGES-REQUESTED verdict that lands while the owne
 git fetch -q origin main
 R6=<scratch>/promote-merge-recheck.txt
 PROMOTE_REVIEW_PROCEED="$(cat <scratch>/promote-go.txt)" PROMOTE_COVERAGE_VIA=promote-step6 node scripts/promote-review-coverage.mjs --range "$(git rev-parse origin/main)..<H>" --refuse > "$R6" 2>&1; RC=$?; cat "$R6"; echo "rc=$RC"
-[ "$RC" -eq 0 ] && grep -q -E "^REVIEW-COVERAGE-GATE: (PASS|PROCEEDING ON THE OWNER'S GO) " "$R6" && ALLOW_PUSH=1 gh pr merge <n> --merge --match-head-commit <H>
+[ "$RC" -eq 0 ] && grep -q -E "^REVIEW-COVERAGE-GATE: (PASS|PROCEEDING ON THE OWNER'S GO) " "$R6" && scripts/promote-precheck.sh --cutover-only <H> && ALLOW_PUSH=1 gh pr merge <n> --merge --match-head-commit <H>
 ```
 
+The `--cutover-only <H>` leg fetches `origin/main` and refuses (exit 6) when `<H>` carries a counting
+instant less than 15 minutes ahead; it passes at once when `origin/main` already carries the same value. Exit 6 ⇒
+nothing merged: go back to step 0b for a new T0, then step 1. Read which it was from its `promote-precheck:` stderr line, not the rc (the chain prints none); any other failure of that leg is the check failing: nothing merged, fix it, never merge around it.
+
 Nothing else in that call: the `ALLOW_PUSH=1` prefix approves only the segment it heads, so any other gated verb
-added to the call makes the guard deny the whole call, merge included; the fetch and the re-check carry none. The shell reads the verdict, not you: the call's output arrives only after it ends, so a
+added to the call makes the guard deny the whole call, merge included; the fetch, the re-check and the cutover leg carry none. The shell reads the verdict, not you: the call's output arrives only after it ends, so a
 check you read and then a merge in a later call leaves the window open again. rc 4 with a `REVIEW-COVERAGE-GATE:
 REFUSED` line ⇒ nothing merged; go back to step 5 with this output and route it exactly as step 5 does (a `GO REFUSED`
 line is your transcription; a `NOT IN YOUR GO` line goes back to the owner with the new `GO FOR WHAT IS SHOWN` line, the owner's new
@@ -521,6 +595,10 @@ a red there is dispositioned per `/push` § 6, never a gate. A migration gate li
 after this merge deploys is a destructive production change: its author applies it, and only on the owner's explicit authorization
 (`migrations.md` § A DESTRUCTIVE SHARED-DB OP NEEDS EXPLICIT OWNER AUTHORIZATION).
 
+**The counting instant.** On the promote that carries a new `<YOUR_COUNTING_INSTANT>`, compare the time
+`<your health route>` first answers with the merge commit (the `deploy-served` run for `M`: the completion time of its step that waits for `<your production domain>` to serve this commit, `gh run view <id> --json jobs`; an upper bound, so a late reading errs to the safe side) against that instant. If that time is at or after
+it, the instant passed before the new code served: a hotfix moves `<YOUR_COUNTING_INSTANT>` alone later (hours, as step 0b; `<YOUR_SHOWN_INSTANT>` stays as `main` has it), before anything else ships.
+
 ### 9. Watch, all-clear, rollback — absorbed from `/deploy`
 
 `/deploy` is retired into this step. Its former text, launch mode
@@ -551,9 +629,15 @@ route · product-wide down: `<your core product paths>`, OG 500s on ≥2 paths �
 login 500s · a release-correlated `<your error monitor>` spike mapping to one of these. A single flaky probe is not a trigger.
 
 **Rollback — mechanism.** `<your deploy host's rollback rules: how to point production back at an earlier
-deployment and which deployments are eligible, how to list and name the target, what comes back with it and
+deployment and which deployments are eligible (and any floor below which one is not, such as a build older
+than a transport-security requirement the database enforces), how to list and name the target, what comes back with it and
 what does not, how to verify the target is serving, how to undo the rollback, and whether production stays
 pinned to the target until you do>`.
+
+⛔ **A rollback past a counting instant** (production rolled back to a build without the time-keyed
+feature after `<YOUR_COUNTING_INSTANT>` passed) is never undone directly by undoing the rollback, nor by promoting
+any deployment built before the instant moved: first merge a commit that moves `<YOUR_COUNTING_INSTANT>` alone past
+the planned promote (hours, as step 0b), then promote that commit's deployment.
 
 **The migration decides whether rollback is safe** — every file in `git diff --name-only <target sha> <M>
 -- <your migrations directory>` (step 5's message covers only the last range): none or backward-compatible ⇒

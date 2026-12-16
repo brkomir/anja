@@ -30,6 +30,7 @@ CONFIRMS it — the object database is the discriminator, never the shape.
 Usage:  review-queue.py [--sid <sid8>] [--json] [--no-owed]
         review-queue.py --self-test
 """
+import errno
 import glob
 import json
 import os
@@ -224,20 +225,51 @@ def hub_status(me, state_dir=None):
     return hubs
 
 
+NOTES_STALE_S = 2 * 3600   # the poller's notes axis reads at most hourly; 2 h with no reading = not running
+
+
+def notes_reading(sid, state_dir=None, now=None):
+    """The unsaved-reviewer-notes line for the hub status, read from the poller's last reading
+    (`hub-mu-last-<sid8>.txt`, "<epoch> <count>" or "<epoch> BLIND"), never by re-running the
+    ~50 s count. A missing or stale reading says the alarm is not running, because the notes axis
+    writes one at least hourly while its Monitor lives."""
+    path = os.path.join(state_dir or STATE_DIR, f"hub-mu-last-{sid}.txt")
+    try:
+        parts = open(path).read(96).split()
+        ts, val = int(parts[0]), parts[1]
+        # The poller writes its own cadence and alarm count after the reading, so a raised
+        # HUB_MU_EVERY_MIN or HUB_MU_ALARM_AT cannot make this line disagree with the alarm.
+        every_min = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 60
+        alarm_at = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 50
+    except Exception:
+        return "🔴 unsaved reviewer notes: NO READING — the poller's notes axis has not run; the alarm is not running"
+    age = (now if now is not None else time.time()) - ts
+    when = f"read {int(age // 60)} min ago"
+    if age > max(NOTES_STALE_S, 2 * every_min * 60) or age < 0:
+        return f"🔴 unsaved reviewer notes: last reading is STALE ({when}) — the alarm is not running"
+    if val == "BLIND":
+        return f"🔴 unsaved reviewer notes: the last count FAILED ({when})"
+    if not val.isdigit():
+        return f"🔴 unsaved reviewer notes: unreadable reading {val!r} ({when})"
+    return f"{'🟡' if int(val) >= alarm_at else '  '} unsaved reviewer notes: {int(val)} ({when}; the alarm fires at {alarm_at})"
+
+
 def listener_alive(sid):
-    """`kill -0`, not `[ -f ]` — a stale pid FILE outlives its process."""
+    """(alive, detail) for the hub table. The verdict is `session_status.listener_alive` — the ONE
+    copy: kill -0 PLUS the `ps -o command=` mail-listen check, so a
+    stale pid FILE and a RECYCLED pid both read STALE, and a pid we may not signal is decided by its
+    command line (this copy used to read every permission-denied pid as stale). The wrapper adds only
+    the two None cases and the reason text."""
     pid_path = os.path.join(STATE_DIR, f"mail-listen-{sid}.pid")
     if not os.path.exists(pid_path):
         return None, "no pid file"
     try:
-        pid = int(open(pid_path).read().strip())
+        pid = int(open(pid_path).read(32).strip().split()[0])
     except Exception:
         return None, "unreadable pid file"
-    try:
-        os.kill(pid, 0)
+    if SM.session_status.listener_alive(STATE_DIR, sid):
         return True, f"pid {pid}"
-    except OSError:
-        return False, f"pid {pid} — STALE FILE, process gone"
+    return False, f"pid {pid} — STALE FILE, process gone or pid recycled"
 
 
 # ---------------------------------------------------------------- the table
@@ -373,7 +405,8 @@ def render(me, rows, ledger, hubs, want_owed=True, tracked=None):
         if h["is_me"]:
             alive, detail = listener_alive(h["sid"])
             state = ("ALIVE" if alive else "DEAD" if alive is False else "UNKNOWN")
-            L.append(f"     listener: {state} ({detail}) — checked with kill -0, not [ -f ]")
+            L.append(f"     listener: {state} ({detail}) — checked with kill -0 and ps, not [ -f ]")
+            L.append(f"     {notes_reading(h['sid'])}")
             if h["stale_broadcast"]:
                 L.append(f"     ⏰ RE-BROADCAST DUE — marker older than {REBROADCAST_HOURS:.0f}h;"
                          " a peer booting now may not find you.")
@@ -486,6 +519,16 @@ def render(me, rows, ledger, hubs, want_owed=True, tracked=None):
 
 # ---------------------------------------------------------------- self-test
 
+def _ps_unmeasurable(exc):
+    """The reason text when `exc` is the ONE failure that makes CLAIM CLASS 8's three process arms
+    unmeasurable rather than red: exec of the setuid /bin/ps refused with EPERM, which macOS's
+    sandbox does to every setuid exec (selftest-discovery's profile; measured 2026-11-19). Any other
+    failure returns None, and the arms run."""
+    if isinstance(exc, PermissionError) and exc.errno == errno.EPERM:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 def self_test():
     """RED control per claim class. Each arm must read the OTHER way when the property
     it tests is removed — a control that cannot fail certifies nothing."""
@@ -493,6 +536,7 @@ def self_test():
     import re
     import tempfile
     fails = []
+    _skipped = []
     _ran = [0]
     _src = io.open(__file__, encoding='utf-8').read()
 
@@ -661,6 +705,61 @@ def self_test():
     check("a row whose reviewer is the requester closes nothing",
           scan_rows(fx_ledger("✅ **FOLD-VERIFIED**", "aaaaaaaa"))[1][f"--code request {real[:9]}"]["status"], "OPEN")
 
+    print("CLAIM CLASS 8 — listener_alive reads the PROCESS and its command line, never the pid file alone")
+    _saved_state_dir = STATE_DIR
+    globals()["STATE_DIR"] = d
+    try:
+        pidf = os.path.join(d, "mail-listen-cccc3333.pid")
+        check("no pid file -> (None, no pid file)", listener_alive("cccc3333"), (None, "no pid file"))
+        # The three process arms need `ps`. Under the push gate's macOS sandbox (selftest-discovery's
+        # sandbox-exec profile) exec of ps is refused ("execvp() of 'ps' failed: Operation not
+        # permitted", measured 2026-11-19), and listener_alive then fails open to LIVE by design, so
+        # the two STALE arms read True there and the LIVE arm passes for the wrong reason. Probe ps
+        # first: when it cannot run, these arms are UNMEASURED and say so, never PASS and never FAIL.
+        _ps_why = None
+        try:
+            subprocess.run(["ps", "-p", str(os.getpid()), "-o", "command="], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as e:
+            _ps_why = _ps_unmeasurable(e)
+        # RED CONTROL for the skip itself: only the sandbox's EPERM exec refusal may skip; ps missing,
+        # EACCES or a timeout runs the arms, so they fail where they should.
+        check("only an EPERM exec refusal of ps makes the process arms UNMEASURED",
+              [bool(_ps_unmeasurable(x)) for x in (PermissionError(errno.EPERM, "sandbox"),
+               PermissionError(errno.EACCES, "x"), FileNotFoundError(errno.ENOENT, "ps"),
+               subprocess.TimeoutExpired("ps", 5))], [True, False, False, False])
+        if _ps_why:
+            _skipped.extend(["a live pid whose argv names mail-listen -> alive",
+                             "a live non-listener pid (recycled) -> stale",
+                             "pid 1 (EPERM, not a mail-listen) -> stale"])
+            print(f"  SKIP  3 process arms UNMEASURED — ps cannot run here ({_ps_why}); listener_alive"
+                  " reads LIVE when ps fails, by design, so these arms cannot discriminate in this environment")
+        else:
+            # The child prints once its interpreter runs: before that, ps can read a half-exec'd argv
+            # ('ython3', measured 1 in 60 at load ~60), and this arm failed on a loaded box.
+            live = subprocess.Popen([sys.executable, "-c", "import time; print(1, flush=True); time.sleep(30)", "mail-listen"],
+                                    stdout=subprocess.PIPE)
+            live.stdout.readline()
+            try:
+                open(pidf, "w").write(f"{live.pid}\n")
+                check("a live pid whose argv names mail-listen -> alive", listener_alive("cccc3333")[0], True)
+            finally:
+                live.kill(); live.wait(); live.stdout.close()
+            other = subprocess.Popen(["sleep", "30"])
+            try:
+                open(pidf, "w").write(f"{other.pid}\n")
+                # RED CONTROL: a live pid that is NOT a mail-listen (a recycled pid) reads STALE; a bare kill -0 says alive.
+                check("a live non-listener pid (recycled) -> stale", listener_alive("cccc3333")[0], False)
+            finally:
+                other.kill(); other.wait()
+            open(pidf, "w").write("1\n")
+            check("pid 1 (EPERM, not a mail-listen) -> stale", listener_alive("cccc3333")[0], False)
+        open(pidf, "w").write("99999999999999999999\n")
+        check("an out-of-range pid -> stale, no exception", listener_alive("cccc3333")[0], False)
+        open(pidf, "w").write("not-a-pid\n")
+        check("unreadable pid file -> (None, unreadable)", listener_alive("cccc3333"), (None, "unreadable pid file"))
+    finally:
+        globals()["STATE_DIR"] = _saved_state_dir
+
     subprocess.run(["rm", "-rf", d])
     print()
     if fails:
@@ -668,7 +767,9 @@ def self_test():
         return 1
     _nclasses = len(set(re.findall(r"CLAIM CLASS (\d)", _src)))
     print(f"SELF-TEST PASSED — {_ran[0]} assertions, {_nclasses} claim classes,"
-          " each flipping on one removed input.")
+          " each flipping on one removed input."
+          + (f" {len(_skipped)} arm(s) UNMEASURED here (ps cannot run), not passed: {', '.join(_skipped)}."
+             if _skipped else ""))
     return 0
 
 

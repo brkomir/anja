@@ -1,10 +1,29 @@
 import dotenv from "dotenv";
 import postgres from "postgres";
-import { writeSync } from "fs";
+import { readFileSync, writeSync } from "fs";
 import { execFileSync } from "child_process";
 import { fileURLToPath } from "url";
 import { isMain } from "./lib/is-main.mjs";
-import { checkMigrationReview } from "./lib/migration-review-gate.mjs";
+import { checkMigrationReview, databaseHostIsLocal } from "./lib/migration-review-gate.mjs";
+
+// The `ssl` option for a postgres.js client built from `url`: exactly `false` when databaseHostIsLocal(url)
+// (a local Docker Postgres speaks no TLS), otherwise a FRESH verifying object, never `ssl: "require"`.
+// postgres.js "require" encrypts with rejectUnauthorized false, so anyone on the path can answer with any
+// certificate, and the driver answers a cleartext password request with the password: only a verified
+// server closes that. An explicit `ssl` outranks the URL's sslmode and PGSSL, and a key that is present but
+// undefined reads as "off", which is why this never returns undefined. Anything not provably local gets
+// TLS, so a mistake fails toward a refused connection and never toward plaintext.
+// THE CERTIFICATE SOURCE: when PGSSLROOTCERT names a PEM file (your database host's root CA, if Node's
+// bundled roots do not carry it), that file is the ONLY `ca`, so no public CA can vouch for a look-alike
+// host; unset, Node's bundled roots verify. Never drop to "require", to rejectUnauthorized false or to
+// plaintext to get a connection back: each hands the database password to whoever answers.
+function pgSsl(url) {
+  if (databaseHostIsLocal(url)) return false;
+  const caFile = process.env.PGSSLROOTCERT;
+  return caFile
+    ? { ca: [readFileSync(caFile, "utf8")], rejectUnauthorized: true }
+    : { rejectUnauthorized: true };
+}
 
 // ⛔ EVERYTHING WITH A SIDE EFFECT LIVES INSIDE main() BELOW, AND THAT IS NOT TIDYING.
 // `dotenv.config()` reads the local env file and `postgres()` parses a credential; both used to run at
@@ -99,8 +118,8 @@ import { checkMigrationReview } from "./lib/migration-review-gate.mjs";
 // it on. Consistent with the corpus, at least — 209 of the 210 files here carry no BEGIN at all.
 // Pinning to one connection costs nothing: this script applies exactly one file and exits.
 // ⛔ WRAPPED — THIS CONSTRUCTION WAS AT MODULE SCOPE WITH NO try ABOVE IT, AND THAT IS
-// A CREDENTIAL PATH. postgres.js parses the connection string with `new URL()`, and Node's
-// `ERR_INVALID_URL` carries THE WHOLE STRING — password included — in `.input`. Uncaught at module
+// A CREDENTIAL PATH. `new URL()` below parses the connection string (postgres.js 3.x did it itself; 4.x
+// builds a client on a malformed URL without a word), and Node's `ERR_INVALID_URL` carries THE WHOLE STRING — password included — in `.input`. Uncaught at module
 // scope it goes to stderr and therefore into the agent transcript, which is not fully scrubbable:
 // a database credential that lands there must be ROTATED, not deleted. Content guards on the URL
 // (which project, which region) cannot catch this shape, because not one
@@ -109,7 +128,15 @@ import { checkMigrationReview } from "./lib/migration-review-gate.mjs";
 // ⚠️ The catch prints the error CODE and never the error, never `.input`, never the URL.
 // Takes the URL the review gate judged, so the host the gate exempted as local is the host dialled.
 function openConnection(url = process.env.DATABASE_URL) {
+  // postgres.js 4 no longer parses with `new URL()`: it builds a client on a malformed URL, and a raw "/" or
+  // "?" in the password becomes the host its first error prints. This line is the parse; the caller's try
+  // reports only its code.
+  new URL(String(url));
   return postgres(url, {
+    infer: true,
+    // The same URL decides TLS: verified for any host that is not local, off for the local Docker
+    // database (pgSsl above says why "require" is not enough).
+    ssl: pgSsl(url),
     prepare: false,
     max: 1,
     onnotice: (n) => console.log(`NOTICE: ${n.message}${n.detail ? ` — DETAIL: ${n.detail}` : ""}${n.hint ? ` — HINT: ${n.hint}` : ""}`),

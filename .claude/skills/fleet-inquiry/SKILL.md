@@ -1,6 +1,7 @@
 ---
 name: fleet-inquiry
-description: Owner-invoked cross-session investigation — use when a question needs the fleet's per-seat evidence without an all-to-all cascade. ONE lead session analyzes, peers reply only to scoped evidence requests, pre-registered question + termination condition, findings fold once through /meta learn. The convergent topology for questions that cascade when run all-to-all on the mail bus.
+anja: writes, needs peers
+description: Owner-invoked investigation across the parallel Claude sessions in this repo. Use when a question needs evidence only other live sessions hold (in-flight state, why they changed something) without the reply storm of asking all of them on the shared mail, or when an undecided fork needs a led debate between sessions (Mode A). ONE lead session analyzes, peers answer only its scoped requests, the question and its stop condition are fixed before the first request, and findings fold once through /meta learn.
 ---
 
 # /fleet-inquiry — lead-and-spokes investigation across the session fleet

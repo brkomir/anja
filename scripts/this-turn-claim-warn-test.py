@@ -19,6 +19,15 @@ Arms (each a separate transcript):
  10. the 2 founding texts verbatim (negation in ANOTHER clause of the sentence) -> both fire
  11. a sidechain user record after the command does not move the turn start
  12. 6 honest disclosures ("No check ran this turn", "Nothing was checked this turn", ...) and 2 quoted phrases -> silent
+ 14. ABSENCE arm, any main-session turn: the founding incident fires; quoted / 1 tool call / no object word /
+     sub-agent / tools before a <task-notification> stay silent; an honest "I don't know what that 777777 refers to"
+     FIRES (accepted false alarm); block, warn and both-arms-one-document paths.
+     14o-14t: the reviewer's idiom and quoted-line false fires stay silent; 14u: "can't find it" still fires.
+     Mutations: put "a" back in the object list -> 14o red; drop the blockquote blanking -> 14s red.
+     14m: a notification wake later in the same typed turn does not re-fire on the handled claim; 14n: a claim made
+     after a notification, 0 tools in the whole turn, fires. Mutation: drop `and k > w` -> 14m red.
+     Mutations (2026-12-03): blank ABSENCE_RE -> 14a, 14d, 14g, 14h, 14j, 14k red; drop the tools>0 return -> 14c and
+     14f red; let a <task-notification> start a turn -> 14f red.
 The hook's env is built fresh per arm: THIS_TURN_CLAIM_MODE from the live settings is popped and set only by `mode=`
 (2026-10-25: with block mode in the settings env the arms inherited it and read 16/4).
 Mutation to run by hand when the predicate changes: blank VERB_RE's alternatives -> arms 1, 5, 7, 9, 10 and 11 go red
@@ -224,6 +233,59 @@ def main():
         state, log, marker = fresh()
         run([user(CMD_ELI5), assistant([text('[eli5] ' + t)])], 'Stop', state, log)
         check('arm %s: fires on %r' % (n, t), len(ledger_rows(log)) == 1, ledger_rows(log))
+
+    # 14 — the ABSENCE arm: any main-session turn, 0 tool calls, an absence claim
+    INC = ("I don't have your name from anything you've told me directly. The only place I've seen it is a vendor "
+           "email you pasted into another session.")  # reply A, 0 tool calls (the founding case)
+    for n, recs, want in [
+            ('14a incident, plain prompt, 0 tools', [user('what is my name?'), assistant([text(INC)])], 1),
+            ('14b the incident inside quotes', [user('x'), assistant([text('The seat wrote "%s"' % INC.split('.')[0])])], 0),
+            ('14c absence claim with 1 tool call', [user('x'), assistant([tool()], 'a1'), tool_result(),
+                                                     assistant([text(INC)], 'a2')], 0),
+            ('14d accepted false alarm: an honest unknown', [user('x'), assistant([text("I don't know what that 777777 refers to.")])], 1),
+            ('14e no object word', [user('x'), assistant([text("I don't know yet.")])], 0),
+            ('14f a task notification does not end the turn', [user('x'), assistant([tool()], 'a1'), tool_result(),
+                user('<task-notification>\n<task-id>b1</task-id>\n</task-notification>', 'tn'), assistant([text(INC)], 'a2')], 0),
+            ('14g "I can\'t find"', [user('x'), assistant([text("I can't find that row anywhere.")])], 1),
+            ('14h "no record of"', [user('x'), assistant([text('No record of that decision exists.')])], 1),
+            ('14o idiom: no strong preference', [user('x'), assistant([text("I don't have a strong preference between the two; both read fine.")])], 0),
+            ('14p idiom: no objection', [user('x'), assistant([text("I don't have any objection to the rename.")])], 0),
+            ('14q idiom: can\'t find a reason', [user('x'), assistant([text("I can't find a reason to object, so go ahead.")])], 0),
+            ('14r idiom: couldn\'t find a cleaner way', [user('x'), assistant([text("I couldn't find a cleaner way to write it than this.")])], 0),
+            ('14s an owner line as a blockquote', [user('x'), assistant([text("You wrote:\n> I don't know the exact date\nNoted.")])], 0),
+            ('14t an owner line in a fence', [user('x'), assistant([text("You wrote:\n```\nI don't know the exact date\n```\nNoted.")])], 0),
+            ('14u "can\'t find it" still fires', [user('x'), assistant([text("I can't find it in the repo.")])], 1)]:
+        state, log, marker = fresh()
+        run(recs, 'Stop', state, log)
+        rows = ledger_rows(log)
+        check('arm %s: %d ledger row(s)' % (n, want), len(rows) == want and all(r.get('arm') == 'absence' for r in rows), rows)
+    state, log, marker = fresh()
+    p = run([user('x'), assistant([text(INC)])], 'Stop', state, log, agent_id='agent-9')
+    check('arm 14i: silent for a sub-agent', not ledger_rows(log) and p.stdout == '', p.stdout)
+    state, log, marker = fresh()  # block mode: one JSON block naming the absence claim, no marker
+    p = run([user('x'), assistant([text(INC)])], 'Stop', state, log, mode='block')
+    doc = json.loads(p.stdout) if p.stdout.strip() else {}
+    check('arm 14j: block mode blocks with the absence wording', doc.get('decision') == 'block'
+          and 'absence claim with no tool call' in doc.get('reason', '') and not os.path.isfile(marker), p.stdout)
+    state, log, marker = fresh()  # warn mode: marker, then ONE next-prompt document, then silence
+    run([user('x'), assistant([text(INC)])], 'Stop', state, log)
+    p, p2 = run([user('y')], 'UserPromptSubmit', state, log), run([user('z')], 'UserPromptSubmit', state, log)
+    check('arm 14k: warn mode surfaces once on the next prompt', p.stdout.count('hookSpecificOutput') == 1
+          and 'absence claim' in p.stdout and p2.stdout == '' and not os.path.isfile(marker), (p.stdout, p2.stdout))
+    state, log, marker = fresh()  # both arms on one /eli5 turn: one ledger row, one JSON document
+    p = run([user(CMD_ELI5), assistant([text(CLAIM + ' ' + INC)])], 'Stop', state, log, mode='block')
+    check('arm 14l: both arms on one turn emit one document', p.stdout.count('"decision"') == 1
+          and len(ledger_rows(log)) == 1 and 'federation' in p.stdout, p.stdout)
+
+    TN = '<task-notification>\n<task-id>b1</task-id>\n</task-notification>'
+    state, log, marker = fresh()  # 14m: the claim's own Stop already fired; a later wake must not block again
+    p = run([user('what is my name?'), assistant([text(INC)], 'a1'), assistant([text('There is nothing to search.')], 'a2'),
+             user(TN, 'tn'), assistant([text('Mail noted, nothing new.')], 'a3')], 'Stop', state, log, mode='block')
+    check('arm 14m: a notification wake does not re-block the handled claim', p.stdout == '' and not ledger_rows(log), p.stdout)
+    state, log, marker = fresh()  # 14n: a claim first made after a wake, 0 tools in the whole typed turn, fires
+    run([user('what is my name?'), assistant([text('Checking.')], 'a1'), user(TN, 'tn'), assistant([text(INC)], 'a2')],
+        'Stop', state, log)
+    check('arm 14n: a claim made after a wake with 0 tools in the turn fires', len(ledger_rows(log)) == 1, ledger_rows(log))
 
     # control: a corrupt payload never fails
     p = subprocess.run([sys.executable, HOOK], input='not json', capture_output=True, text=True)

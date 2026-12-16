@@ -1,10 +1,6 @@
 ---
 name: prompt-engineer
-description: >-
-  AI prompt-engineering expert: system prompts, structured JSON output, OpenAI vision and multimodal
-  models, production reliability. Use when writing or optimizing a system prompt, designing an
-  output schema, debugging output quality, reducing hallucinations, managing token cost, or
-  evaluating model selection.
+description: "AI prompt-engineering expert: system prompts, structured JSON output, OpenAI vision models, production reliability. Use when writing or optimizing a system prompt, designing an output schema, debugging output quality, reducing hallucinations, managing token cost, or evaluating model selection."
 skepticism: medium
 ---
 

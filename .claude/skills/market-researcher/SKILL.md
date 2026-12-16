@@ -7,7 +7,6 @@ skepticism: medium
 # Market Research & Competitive Intelligence
 
 
-
 ## Key Files
 
 - `.agents/product-marketing-context.md` — Product positioning

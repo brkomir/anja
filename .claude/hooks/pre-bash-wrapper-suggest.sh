@@ -102,7 +102,7 @@ if [[ -z "$warn" ]] \
   _to_tok=$(echo "$cmd" | grep -oE '(^[[:space:]]*|[;&|][[:space:]]*|\$\([[:space:]]*)g?timeout[[:space:]]' | head -1 | grep -oE 'g?timeout')
   if [[ "${MACOS_TIMEOUT_WARN_FORCE:-0}" == "1" ]] || ! command -v "${_to_tok:-timeout}" >/dev/null 2>&1; then
     warn="\`${_to_tok:-timeout}\` is not installed here (macOS dev has no coreutils) — the command will die with 'command not found'"
-    suggest="Use the Bash TOOL's own \`timeout\` parameter (milliseconds), or \`perl -e 'alarm N; exec @ARGV' -- <cmd> <args...>\`."
+    suggest="Use the Bash TOOL's own \`timeout\` parameter (milliseconds), or \`perl -e 'alarm <N>; exec @ARGV or die \"exec \$ARGV[0] failed: \$!\\n\"' -- <cmd> <args...>\` (keep the \`or die\`: exec cannot run a shell function such as rg, and without it perl exits 0 with no output)."
   fi
 fi
 

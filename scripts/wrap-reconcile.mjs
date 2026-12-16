@@ -41,7 +41,8 @@
 // gated on the clean-warn window.
 // Usage: node scripts/wrap-reconcile.mjs [--transcript <path>] [--anchor <sha>] [--json]
 
-import { readFileSync, existsSync, readdirSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, lstatSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { execSync, spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -146,6 +147,100 @@ const addedEvidenceShingles = (diffOut) => {
 // accusation prints a normalized 40-char slice, and without this the reader has nothing to
 // grep for — measured, three independent probes failed to map one slice back to its block.
 const srcFor = (blocks, h) => blocks.find((b) => b.headerSlice === h)?.src ?? "(source unknown)";
+
+// ── THE SEALED-WORD SCREEN, READ HERE (Step 4a's screen in wrap-memory-update-persist.py) ──
+// An entry Step 4a's screen held is never persisted, so it is always unmatched below; printing its header slice
+// or a body sample, under a remedy that says "persist it", would undo the screen one step later. These helpers
+// send each unmatched block's text to the screen's OWN matcher (`--screen-texts`, the same load_terms, fold and
+// hits; no second matcher in this language). Module-scope so the self-test consumes the real symbols.
+const SCREEN_MATCHER = join(REPO_ROOT, "scripts/wrap-memory-update-persist.py");
+// Step 4a's words file for this session, in the repo's state dir and in FF_STATE_DIR's when that is set (more
+// places can only add holds). lstat, so a directory or a broken link counts as present and the matcher's rc 2
+// fails the run closed instead of reading as "screen off".
+function sealedWordsFiles(sid, stateDirs = [join(REPO_ROOT, ".claude/state"), process.env.FF_STATE_DIR]) {
+  if (!sid) return [];
+  return [...new Set(stateDirs.filter(Boolean))].map((d) => join(d, `memory-screen-words-${sid.slice(0, 8)}`))
+    .filter((p) => { try { lstatSync(p); return true; } catch { return false; } });
+}
+// The session ids whose words files screen this run: the env session's AND the id the --transcript file is named
+// after (the session whose agents are read). A run against another session's transcript, under another id or none
+// (a hub re-run, a terminal run, a Step 11 by hand), must still screen that transcript's blocks; a union only adds holds.
+// A link changes the name but not the session, so the names the transcript and its store resolve to count too
+// (a renamed COPY still names no sealed session: a named limit).
+function screenSessionIds(envSid, transcriptPath, real = realpathSync) {
+  const name = (p) => String(p).split("/").pop().replace(/\.jsonl$/, "");
+  const tx = transcriptPath ? String(transcriptPath) : "";
+  const resolved = tx ? [tx, tx.replace(/\.jsonl$/, "")].map((p) => { try { return real(p); } catch { return ""; } }) : [];
+  return [...new Set([envSid, tx && name(tx), ...resolved.filter(Boolean).map(name)].filter(Boolean))];
+}
+// Step 4a's PREFIX key: the title after its date, backticks and `*` dropped, lower-cased, whitespace folded, 30 chars.
+const screenPrefixKey = (t) => t.replace(/[`*]/g, "").toLowerCase().split(/\s+/).filter(Boolean).join(" ").slice(0, 30);
+// The case keys of a title: lower-cased; upper- then lower-cased; and lower-, upper- then lower-cased. Together they
+// approximate Python's casefold (a sharp s upper-cases to SS; a capital sharp s upper-cases to itself and
+// lower-cases to a sharp s, so only the third key turns it into ss and meets an "ss" heading).
+const screenPrefixKeys = (t) => [screenPrefixKey(t), screenPrefixKey(t.toUpperCase()), screenPrefixKey(t.toLowerCase().toUpperCase())];
+// Every `## <date> — <title>` heading of every expert MEMORY*.md (Step 4a reads only the emitting expert's: wider here).
+function memoryHeadings(root = REPO_ROOT) {
+  const out = [];
+  const base = join(root, ".claude/skills");
+  let dirs = [];
+  try { dirs = readdirSync(base); } catch { return out; }
+  for (const d of dirs) {
+    let files = [];
+    try { files = readdirSync(join(base, d)).filter((f) => /^MEMORY.*\.md$/.test(f)); } catch { continue; }
+    for (const f of files) {
+      try { for (const m of readFileSync(join(base, d, f), "utf8").matchAll(/^## 20\d\d-\d\d-\d\d [—-] (.+?)\s*$/gm)) out.push(m[1]); } catch { /* unreadable shard */ }
+    }
+  }
+  return out;
+}
+// The one text the matcher reads for an unmatched block: the helper label from the agent's meta.json (Step 4a
+// holds on a label hit), the block as captured, the same with JSON \uXXXX escapes decoded, and each MEMORY heading
+// whose PREFIX key (any of its case keys) equals that of ANY dated title in the block: Step 4a splits a block into
+// entries and holds a PREFIX entry on a hit in any of its near-titles alone, so the second entry's count as much as
+// the first's. It is wider than any one entry, so it can only add holds.
+function screenTextFor(blk, headings) {
+  let desc = "";
+  let real = blk.src;
+  try { real = realpathSync(blk.src); } catch { /* keep the path as captured */ }
+  if (real.endsWith(".jsonl")) {
+    try { desc = String(JSON.parse(readFileSync(real.slice(0, -6) + ".meta.json", "utf8")).description || ""); } catch { /* no meta.json */ }
+  }
+  const decoded = blk.body.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  // A `##` dated title anywhere on a line (the earlier, unanchored form), or one at a line start in any form Step
+  // 4a's entry split reads (`#`-`###`, `**`, bare).
+  const keys = new Set([...decoded.matchAll(/(?:##\s*|^(?:#{1,3}\s*|\*\*)?)20\d\d-\d\d-\d\d\s*[—-]\s*([^\n]*)/gm)].flatMap((m) => screenPrefixKeys(m[1])));
+  const near = keys.size ? headings.filter((h) => screenPrefixKeys(h).some((k) => keys.has(k))) : [];
+  return [desc, blk.body, decoded, ...near].join("\n");
+}
+// The 16 hex a held block prints: sha256 over the block text this script captured (the de-escaped tail of the
+// agent file from its last Memory Update marker), NOT the sha Step 4a prints, which is over one entry's append text.
+const screenBlockSha16 = (body) => createHash("sha256").update(body, "utf8").digest("hex").slice(0, 16);
+// Split the unmatched slices into held and kept. Any answer the matcher cannot give (it cannot start, a non-zero
+// exit, rc 2 from an unusable words file, output that is not one boolean per block) returns { error } and the
+// caller withholds EVERY unmatched block: it fails closed, never back to printing. A header slice is not a unique
+// key (two agents can emit blocks whose first 40 normalised chars agree), so a slice is screened over EVERY block
+// captured under it: a find() reading the first one let a held twin print as its clean twin's slice.
+function screenUnmatched(unmatched, blocks, wordsFiles, matcher = SCREEN_MATCHER, headings = memoryHeadings()) {
+  const items = unmatched.map((h) => blocks.filter((b) => b.headerSlice === h));
+  if (items.some((bs) => !bs.length)) return { error: "an unmatched header has no captured block" };
+  const texts = items.map((bs) => bs.map((b) => screenTextFor(b, headings)).join("\n"));
+  const dir = mkdtempSync(join(tmpdir(), "wr-screen-"));
+  try {
+    const f = join(dir, "texts.json");
+    writeFileSync(f, JSON.stringify(texts), { mode: 0o600 });
+    const hit = texts.map(() => false);
+    for (const w of wordsFiles) {
+      const r = spawnSync("python3", [matcher, "--screen-texts", f, "--words", w], { encoding: "utf8", maxBuffer: 16 << 20 });
+      if (r.error || r.status !== 0) return { error: r.error ? "the matcher could not start" : `the matcher exited ${r.status}` };
+      let out = null;
+      try { out = JSON.parse(r.stdout); } catch { /* not JSON */ }
+      if (!Array.isArray(out) || out.length !== texts.length || !out.every((v) => typeof v === "boolean")) return { error: "the matcher's output is not one boolean per block" };
+      out.forEach((v, i) => { if (v) hit[i] = true; });
+    }
+    return { held: items.filter((_, i) => hit[i]).map((bs) => `sha256:${screenBlockSha16(bs.map((b) => b.body).join("\n"))} (screen-held)`), kept: unmatched.filter((_, i) => !hit[i]) };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 
 // Verdict derivation — module-scope so the self-test consumes the REAL symbol.
 // REVIEW: ≥1 LIKELY-REWRITTEN downgrade with zero hard findings
@@ -272,7 +367,7 @@ const dpPlanScan = (lines) => {
 // DIGITS is what stops the documentation from silencing the gate it documents.
 const dpDeclaredResidue = (text) =>
   /line region \d+\s*[-–—]\s*\d+ unscanned/i.test(String(text));
-// A pass that `/deep-pass`'s --sonnet stop HALTED dispatched one slice, so `deepPassRan` (two or more
+// A pass that `/deep-pass`'s served-model stop HALTED dispatched one slice, so `deepPassRan` (two or more
 // dispatches, or a slice artifact in a tool call) reads false and the SKIPPED finding would tell the
 // seat to redo what the owner halted. A stated plan line plus a declared unread region is a declared
 // halt, reported as a note. Both halves are required: no plan or no declared region stays SKIPPED.
@@ -322,7 +417,7 @@ const dpLastWrap = (lines) => {
   return { ms, idx };
 };
 // ── SELF-STARTED WRAP AFTER A RECOVERY ──
-// The recovery "never acts on the recovered context" and a wrap is never run unasked, so a /wrap whose load
+// The recovery starts no new /wrap before his next message (post-compact Step 7), so a /wrap whose load
 // follows the newest /post-compact with no owner record between them started on its own. Owner records follow
 // post-compact-recovery-index.py's classify_record; machine turns (a task notification, a peer, a cron, an
 // auto-continuation), harness lines (`promptSource: system`, "Auto resume", a side agent's note), meta records
@@ -421,6 +516,26 @@ const dpCurrentReturnsDir = (names, wrapMs) => {
   const run = dpCurrentReturnsRun(found.map((f) => f.run), wrapMs);
   return run == null ? null : found.find((f) => f.run === run);
 };
+// The current run across SEVERAL scratchpad roots, as { root, name, run }; null when none. Durable
+// work lives in the repo's `scratchpad/session-<sid8>/`, while the
+// session temp scratchpad still holds older runs; reading only the temp root printed BLIND over a
+// 13-slice pass whose reports were all in the repo scratchpad (2026-12-08). The newest
+// run wins; on a tie the first root listed is kept. A root's folder that `hasSlices` says holds no
+// slice file loses to any root's folder that does, so a newer or tied empty `dp-returns-*` (19 of 53
+// dirs on this box were empty, 2026-09-30) in one root cannot blind a full one in the other; with
+// none holding slices the newest is still returned, so the empty case stays BLIND, never a plan of 0.
+const dpPickReturnsDir = (roots, wrapMs, hasSlices = () => true) => {
+  let best = null;
+  for (const { root, names } of roots) {
+    const cur = dpCurrentReturnsDir(names, wrapMs);
+    if (!cur) continue;
+    const c = { root, name: cur.name, run: cur.run, full: !!hasSlices(root, cur.name) };
+    if (!best || (c.full && !best.full) || (c.full === best.full && c.run > best.run)) best = c;
+  }
+  return best && { root: best.root, name: best.name, run: best.run };
+};
+// The scratchpad roots a deep-pass's returns folders can sit in, in tie-break order.
+const dpScratchRoots = (tmpScratch, repoRoot, sid) => [tmpScratch, join(repoRoot, "scratchpad", `session-${sid.slice(0, 8)}`)];
 // The newest `dp-returns-<epoch-s>` run token created at or after the wrap began; null when none.
 // One second of slack: the token is whole seconds and the wrap record carries milliseconds.
 const dpCurrentReturnsRun = (tokens, wrapMs) => {
@@ -1569,7 +1684,7 @@ if (args.includes("--self-test")) {
     dpDeclaredResidue(`${_regTok}7001-8658 unscanned`) === true);
   t("deep-pass coverage: the spec's LETTER placeholder does NOT count as a declaration (self-match guard)",
     dpDeclaredResidue(`${_regTok}N-M unscanned`) === false);
-  // The --sonnet stop's halted wave: one dispatch, plan stated, region declared.
+  // The served-model stop's halted wave: one dispatch, plan stated, region declared.
   t("deep-pass skip verdict: a halted wave with a plan AND a declared region reads HALTED, not skipped",
     dpSkipVerdict({ fired: true, ran: false, planned: 17, declared: true }) === "halted");
   t("deep-pass skip verdict: no plan line stays SKIPPED",
@@ -1602,6 +1717,7 @@ if (args.includes("--self-test")) {
     && dpCurrentReturnsRun([Math.floor(Date.parse(_W1) / 1000) + 60, Math.floor(_w2 / 1000) + 30, Math.floor(_w2 / 1000) + 90], _w2) === Math.floor(_w2 / 1000) + 90
     && dpCurrentReturnsRun([Math.floor(_w2 / 1000) + 30], NaN) === null);
   const _fxu = "f1c70e00-0000-4000-8000-" + "0".repeat(12);   // a session uuid composed at run time
+  const _fxsp = "/repo/scratchpad/session-" + _fxu.slice(0, 8);   // its repo scratchpad, composed the same way
   const _rt = dpReturnsTokens(["dp-returns-1793088280", "dp-returns-c0ffee01-1793088281", "dp-returns-c0ffee01", "dp-returns-zz-1", `dp-returns-${_fxu}-1793088282`, "dp-returns-c0ffee01-1111-1793088283", "dp-topups-1793088280", "dp-plan.txt"]);
   t("deep-pass plan source: a returns dir is found under both spellings, bare and sid-suffixed, and nothing else is",
     _rt.length === 3 && _rt[0].name === "dp-returns-1793088280" && _rt[0].run === 1793088280
@@ -1610,6 +1726,18 @@ if (args.includes("--self-test")) {
   const _cr = Math.floor(_w2 / 1000) + 30, _cd = dpCurrentReturnsDir([`dp-returns-c0ffee01-${_cr}`, `dp-topups-${_cr}`, `dp-returns-${Math.floor(Date.parse(_W1) / 1000)}`], _w2);
   t("deep-pass plan source: the current run's folder is returned under its own sid-suffixed name, an older run and the topups dir passed over",
     _cd != null && _cd.name === `dp-returns-c0ffee01-${_cr}` && _cd.run === _cr && dpCurrentReturnsDir(["dp-topups-1"], _w2) === null);
+  const _pk = dpPickReturnsDir([{ root: "/tmp/x", names: [`dp-returns-${_cr - 5}`] }, { root: _fxsp, names: [`dp-returns-c0ffee01-${_cr}`, "wt-1"] }], _w2);
+  t("deep-pass plan source: the newest run is found across the temp and repo scratchpads, a repo-only run included",
+    _pk != null && _pk.root === _fxsp && _pk.name === `dp-returns-c0ffee01-${_cr}`
+    && dpPickReturnsDir([{ root: "/tmp/x", names: [] }, { root: "/r", names: ["dp-topups-1"] }], _w2) === null
+    && dpPickReturnsDir([{ root: "/tmp/x", names: [`dp-returns-${_cr}`] }, { root: "/r", names: [`dp-returns-${_cr}`] }], _w2).root === "/tmp/x");
+  const _full = (root) => root === "/r";
+  t("deep-pass plan source: a newer or tied EMPTY folder in one root loses to a folder with slice files in the other; all empty still returns the newest",
+    dpPickReturnsDir([{ root: "/tmp/x", names: [`dp-returns-${_cr + 9}`] }, { root: "/r", names: [`dp-returns-${_cr}`] }], _w2, _full).root === "/r"
+    && dpPickReturnsDir([{ root: "/tmp/x", names: [`dp-returns-${_cr}`] }, { root: "/r", names: [`dp-returns-${_cr}`] }], _w2, _full).root === "/r"
+    && dpPickReturnsDir([{ root: "/tmp/x", names: [`dp-returns-${_cr + 9}`] }, { root: "/r", names: [`dp-returns-${_cr}`] }], _w2, () => false).root === "/tmp/x");
+  t("deep-pass plan source: the roots are the temp scratchpad then the repo's scratchpad/session-<sid8>",
+    JSON.stringify(dpScratchRoots("/tmp/s", "/repo", _fxu)) === JSON.stringify(["/tmp/s", _fxsp]));
   const _sf = (i, a, b, st = "returned") => ({ name: `slice-${String(i).padStart(2, "0")}.md`, text: `range: ${a}-${b}\nstatus: ${st}\n\nreport` });
   const _fp = dpReturnsPlan([_sf(0, 1, 364), _sf(1, 365, 1091), _sf(2, 1092, 1694), { name: "notes.txt", text: "range: 1-9" }]);
   t("deep-pass plan source: three contiguous returned slice files read as a plan of 3 over 1-1694, other files ignored",
@@ -1800,6 +1928,65 @@ if (args.includes("--self-test")) {
         /^  const r = step0Lifecycle\(process\.env\.FF_STATE_DIR \|\| join\(REPO_ROOT, "\.claude\/state"\), shortSid\);\n  notes\.push\(\.\.\.r\.notes\); findings\.push\(\.\.\.r\.findings\);\n  return r\.present;$/m.test(readFileSync(fileURLToPath(import.meta.url), "utf8")));
     } finally { rmSync(d, { recursive: true, force: true }); }
   }
+  // SEALED-WORD SCREEN (Step 11 must not print what Step 4a's screen held). Throwaway dirs, made-up terms.
+  {
+    const { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const d = mkdtempSync(join(tmpdir(), "wr-screen-st-"));
+    try {
+      const st = join(d, "state"); mkdirSync(st);
+      t("screen: no words file → no words files; no sid → none", sealedWordsFiles("zzscreen-x", [st]).length === 0 && sealedWordsFiles("", [st]).length === 0);
+      symlinkSync(join(d, "nowhere"), join(st, "memory-screen-words-zzscreen"));
+      t("screen: a broken link at the words path counts as present (the matcher's rc 2 then fails closed)", sealedWordsFiles("zzscreen-x", [st]).length === 1);
+      const agent = join(d, "agent-a1.jsonl");
+      writeFileSync(agent, "{}\n"); writeFileSync(join(d, "agent-a1.meta.json"), JSON.stringify({ description: "zorbex builder" }));
+      const txt = screenTextFor({ headerSlice: "x", body: "### Memory Update\n## 2026-10-26 \\u2014 A fold that edits one cert-leg file, plain edition\nqu\\u00f6t", src: agent },
+        ["A Fold That Edits `one` cert-leg file can carry the qwazzle", "Another heading entirely"]);
+      t("screen: the matcher's text carries the helper label, the decoded escapes and the near-title, never an unrelated heading",
+        txt.includes("zorbex builder") && txt.includes("qu\u00f6t") && txt.includes("carry the qwazzle") && !txt.includes("Another heading"));
+      const two = screenTextFor({ headerSlice: "x", body: "### Memory Update\n## 2026-10-26 \u2014 First entry has its own plain opening words\nb\n\n**2026-10-26 \u2014 Second entry opens the same way as a heading, then**\nb", src: agent },
+        ["Second entry opens the same way, with the qwazzle", "Another heading entirely"]);
+      t("screen: the near-titles of EVERY dated entry in the block reach the matcher (a bold second entry's too), not only the first's",
+        two.includes("with the qwazzle") && !two.includes("Another heading"));
+      const sz = screenTextFor({ headerSlice: "x", body: "### Memory Update\n## 2026-10-26 \u2014 STRASSE NAMES IN A HELD LESSON, THE PLAIN ONE\nb", src: agent },
+        ["Stra\u00dfe names in a held lesson can carry the qwazzle"]);
+      t("screen: the near-title key folds both cases (a sharp s heading meets an SS title, as Python's casefold does)", sz.includes("can carry the qwazzle"));
+      // The upper-case key alone would meet most case pairs, so the lower-casing is pinned on a letter only it folds:
+      // the Kelvin sign upper-cases to itself and lower-cases to k (Python's casefold also reads it as k).
+      const kel = screenTextFor({ headerSlice: "x", body: "### Memory Update\n## 2026-10-26 — keep the fold that edits one cert-leg file plain\nb", src: agent },
+        ["\u212aeep the fold that edits one cert-leg file, with the qwazzle"]);
+      t("screen: the near-title key lower-cases (a Kelvin-sign heading meets a plain k title)", kel.includes("with the qwazzle"));
+      const cap = screenTextFor({ headerSlice: "x", body: "### Memory Update\n## 2026-10-26 \u2014 STRA\u1e9eE NAMES IN A HELD LESSON, THE PLAIN ONE\nb", src: agent },
+        ["Strasse names in a held lesson can carry the qwazzle"]);
+      t("screen: the near-title key folds a capital sharp s to ss (Python's casefold does; neither one-way key does)", cap.includes("can carry the qwazzle"));
+      t("screen: the words files are looked up under the env session id AND the --transcript file's own id (a union)",
+        JSON.stringify(screenSessionIds("", "/x/zzown-1.jsonl")) === '["zzown-1"]' && JSON.stringify(screenSessionIds("zzenv-1", "/x/zzown-1.jsonl")) === '["zzenv-1","zzown-1"]' &&
+        JSON.stringify(screenSessionIds("zzown-1", "/x/zzown-1.jsonl")) === '["zzown-1"]' && JSON.stringify(screenSessionIds("zzenv-1", null)) === '["zzenv-1"]');
+      t("screen: a transcript or store reached through a link also screens under the name the link resolves to",
+        JSON.stringify(screenSessionIds("", "/x/zzalias.jsonl", (p) => p.replace("zzalias", "zzsealed-1"))) === '["zzalias","zzsealed-1"]');
+      const words = join(d, "words"); writeFileSync(words, "qwazzle\n");
+      const blocks = [{ headerSlice: "h1", body: "### Memory Update\n## 2026-10-26 — One\nthe qwazzle rule", src: join(d, "a.output") },
+                      { headerSlice: "h2", body: "### Memory Update\n## 2026-10-26 — Two\na clean rule", src: join(d, "b.output") }];
+      const r = screenUnmatched(["h1", "h2"], blocks, [words], SCREEN_MATCHER, []);
+      t("screen: a hit is held as sha256:<16 hex> (screen-held) over the captured block, a miss is kept",
+        !r.error && r.kept.length === 1 && r.kept[0] === "h2" && r.held.length === 1 && r.held[0] === `sha256:${screenBlockSha16(blocks[0].body)} (screen-held)`);
+      const twins = [{ headerSlice: "h1", body: "### Memory Update\n## 2026-10-26 — One\na clean rule", src: join(d, "c.output") }, blocks[0]];
+      const tw = screenUnmatched(["h1"], twins, [words], SCREEN_MATCHER, []);
+      t("screen: two blocks sharing one header slice, the clean one first: the slice is held, never printed as the clean twin's",
+        !tw.error && tw.kept.length === 0 && tw.held.length === 1);
+      writeFileSync(words, "# only a comment\n");
+      t("screen: a words file that yields no term → error (rc 2), never a split", typeof screenUnmatched(["h1", "h2"], blocks, [words], SCREEN_MATCHER, []).error === "string");
+      const liar = join(d, "liar.py"); writeFileSync(liar, "print('[true]')\n"); writeFileSync(words, "qwazzle\n");
+      t("screen: a matcher answer of the wrong length → error, never a split", typeof screenUnmatched(["h1", "h2"], blocks, [words], liar, []).error === "string");
+      t("screen: a matcher file that is missing (python exits non-zero) → error", typeof screenUnmatched(["h1", "h2"], blocks, [words], join(d, "absent.py"), []).error === "string");
+      const src = readFileSync(fileURLToPath(import.meta.url), "utf8");
+      t("screen: the held split runs BEFORE the shingle pass, so no LIKELY-REWRITTEN or ECHOED receipt can carry a held block",
+        src.indexOf("const r = screenUnmatched(unmatchedHeaders, emittedBlocks, screenWords);") > 0 &&
+        src.indexOf("const r = screenUnmatched(unmatchedHeaders, emittedBlocks, screenWords);") < src.indexOf("const shingleBlind = [];"));
+      t("screen: the main path reads the words files of both ids (screenSessionIds over the env id and --transcript)",
+        /^const screenWords = \[\.\.\.new Set\(screenSessionIds\(sid, transcript\)\.flatMap\(\(id\) => sealedWordsFiles\(id\)\)\)\];$/m.test(src));
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  }
   console.log(ok ? "\nself-test: ALL PASS" : "\nself-test: FAILURES");
   process.exit(ok ? 0 : 1);
 }
@@ -1916,7 +2103,7 @@ function fail(msg) {
   }));
   else {
     if (markerOwed) console.log(`  ${postCompactFinding()}`);
-    else if (markerDeferred) console.log(`  ℹ️  DEFERRED: the pre-compaction hook fired and no compaction has landed; the marker stands on purpose.`);
+    else if (markerDeferred) console.log(`  ℹ️  POST-COMPACT DEFERRED: the pre-compaction hook fired and no compaction has landed; the marker stands on purpose.`);
     console.log(`wrap-reconcile: ${msg} (skipped — warn-mode)`);
   }
   process.exit(0);
@@ -2091,6 +2278,19 @@ if (hasTaskOutputs) {
   } catch { anchorNote = "git-diff-failed"; }
 } else {
   anchorNote = "no session-start anchor (session-start.sh must stamp .claude/state/session-start-sha-<sid>)";
+}
+
+// ── SEALED-WORD SCREEN: held blocks leave the unmatched list BEFORE the shingle pass below, so neither the
+// accusation, the LIKELY-REWRITTEN / ECHOED-IN-ARTIFACT receipts nor the JSON lists can carry their slice or a
+// sample. The words files are those of the env session AND of the session the --transcript is named after
+// (screenSessionIds). With no words file for either, nothing here runs and the output is what it was.
+const screenWords = [...new Set(screenSessionIds(sid, transcript).flatMap((id) => sealedWordsFiles(id)))];
+let screenHeld = [];
+let screenFailed = null;
+if (screenWords.length && unmatchedHeaders.length) {
+  const r = screenUnmatched(unmatchedHeaders, emittedBlocks, screenWords);
+  if (r.error) { screenFailed = { reason: r.error, count: unmatchedHeaders.length }; unmatchedHeaders = []; }
+  else { screenHeld = r.held; unmatchedHeaders = r.kept; }
 }
 
 // ── Hub-relay persist model: three-way verdict ──
@@ -2286,11 +2486,16 @@ const dpWrapMs = dpWrap.ms;
 let dpFilePlan = null, dpFileRunMs = NaN, dpReturnsDir = null;
 if (sid && Number.isFinite(dpWrapMs)) {
   try {
-    const scratch = execSync(`ls -d /private/tmp/claude-*/${PROJECT_KEY}/${sid}/scratchpad 2>/dev/null | head -1`, { encoding: "utf8" }).trim();
-    if (scratch && existsSync(scratch)) {
-      const cur = dpCurrentReturnsDir(readdirSync(scratch), dpWrapMs);
+    const tmpScratch = execSync(`ls -d /private/tmp/claude-*/${PROJECT_KEY}/${sid}/scratchpad 2>/dev/null | head -1`, { encoding: "utf8" }).trim();
+    const roots = dpScratchRoots(tmpScratch, REPO_ROOT, sid)
+      .filter((r) => r && existsSync(r))
+      .map((root) => { try { return { root, names: readdirSync(root) }; } catch { return { root, names: [] }; } });
+    {
+      const cur = dpPickReturnsDir(roots, dpWrapMs, (root, name) => {
+        try { return readdirSync(join(root, name)).some((n) => /^slice-\d+\.md$/.test(n)); } catch { return false; }
+      });
       if (cur) {
-        dpReturnsDir = `${scratch}/${cur.name}`;
+        dpReturnsDir = `${cur.root}/${cur.name}`;
         dpFilePlan = dpReturnsPlan(readdirSync(dpReturnsDir).map((name) => {
           try { return { name, text: readFileSync(`${dpReturnsDir}/${name}`, "utf8") }; } catch { return { name, text: "" }; }
         }));
@@ -2537,8 +2742,12 @@ const accused = (hasTaskOutputs && persisted != null) ? unmatchedHeaders.length 
 // `emittedHeaders` and `emittedBlocks` are pushed in the SAME branch, so every accused slice has
 // an entry; `(source unknown)` can only mean the fallback path, where there are no blocks at all.
 const srcOf = (h) => srcFor(emittedBlocks, h);
+if (screenFailed)
+  findings.push(`⛔ INSTRUMENT FAILURE — the sealed-word screen: this session's words file exists but ${screenFailed.reason}, so all ${screenFailed.count} unmatched block(s) are withheld: no header slice and no sample is printed for any of them, and none is to be persisted by hand. Fix the words file (Step 4a's rc 2 says why) and re-run this reconcile.`);
+if (screenHeld.length)
+  notes.push(`🔒 ${screenHeld.length} screen-held (never by hand): ${screenHeld.join(" · ")}. Each matches this session's sealed words, so it is left out of the delta and Step 4a's screen holds it (if Step 4a's \`--apply\` has not run this wrap, run it: that run makes the held copy): never copy one into a MEMORY file and never open its held copy; only a KEEP line the reviewer writes releases it (references/full-text-2-6.md § Step 4a). These 16 hex are over the block as this script captured it, not the sha Step 4a printed, and this matcher reads wider than Step 4a's (every expert's headings), so a block Step 4a did not hold can be here: Step 4a's own output names its kind.`);
 if (accused > 0)
-  findings.push(`⚠️  MEMORY-UPDATE DELTA: ${emitted} emitted (− ${emittedNone} None) vs ${persisted} persisted exact${likelyRewritten.length ? ` + ${likelyRewritten.length} LIKELY-REWRITTEN (receipts below)` : ""}${echoedInArtifact.length ? ` + ${echoedInArtifact.length} ECHOED-IN-ARTIFACT (counted in the un-persisted figure; receipts below)` : ""} → ${accused} block(s) may be UN-PERSISTED. Unmatched emitted header(s), each with the agent-return file it came from — open THAT file, do not go looking for the slice: ${unmatchedHeaders.map((h) => `«${h}» ← ${srcOf(h)}`).join(" · ") || "(none captured)"}. Enumerate + VERIFY each before acting — exact match is a 40-char VERBATIM-title slice + a 4-word body-shingle pass vs \`git diff <anchor>\` added lines over the durable-home set (memory + rules + DECISIONS.md + todo.txt + docs + AGENTS.md + CLAUDE.md + SKILL specs + the corrections registry + orchestrator + hooks + scripts + plans — widened 2026-08-13 after a 6/6 false-accusation run whose blocks all landed in homes the matcher could not see). Residual false-accusation shapes: (a) a persist whose TITLE and BODY were both fully reworded (no 4-word run survives); (b) a hub-RELAYED block the delegator codifies AFTER this wrap — a future event no matcher can see; cite the outbound mail id; (c) a persist landed outside the widened set. (d) the title matched inside the DISPATCH BRIEF you sent — a brief necessarily quotes the topic the block is titled after, so the hit is your own prose and THERE WAS NO BLOCK; (e) the title matched inside a COMPACTION SUMMARY or a mail body that MENTIONS the block — a mention is not an emission. For (d)/(e): ${residualDeRemedy(agentReturns.dirs, agentReturns.pattern)} A block you VERIFY persisted is a MATCHER miss — cite it, never re-persist (duplicate entry).`);
+  findings.push(`⚠️  MEMORY-UPDATE DELTA: ${emitted} emitted (− ${emittedNone} None) vs ${persisted} persisted exact${screenHeld.length ? ` + ${screenHeld.length} screen-held (never by hand)` : ""}${likelyRewritten.length ? ` + ${likelyRewritten.length} LIKELY-REWRITTEN (receipts below)` : ""}${echoedInArtifact.length ? ` + ${echoedInArtifact.length} ECHOED-IN-ARTIFACT (counted in the un-persisted figure; receipts below)` : ""} → ${accused} block(s) may be UN-PERSISTED. Unmatched emitted header(s), each with the agent-return file it came from — open THAT file, do not go looking for the slice: ${unmatchedHeaders.map((h) => `«${h}» ← ${srcOf(h)}`).join(" · ") || "(none captured)"}. Enumerate + VERIFY each before acting — exact match is a 40-char VERBATIM-title slice + a 4-word body-shingle pass vs \`git diff <anchor>\` added lines over the durable-home set (memory + rules + DECISIONS.md + todo.txt + docs + AGENTS.md + CLAUDE.md + SKILL specs + the corrections registry + orchestrator + hooks + scripts + plans — widened 2026-08-13 after a 6/6 false-accusation run whose blocks all landed in homes the matcher could not see). Residual false-accusation shapes: (a) a persist whose TITLE and BODY were both fully reworded (no 4-word run survives); (b) a hub-RELAYED block the delegator codifies AFTER this wrap — a future event no matcher can see; cite the outbound mail id; (c) a persist landed outside the widened set. (d) the title matched inside the DISPATCH BRIEF you sent — a brief necessarily quotes the topic the block is titled after, so the hit is your own prose and THERE WAS NO BLOCK; (e) the title matched inside a COMPACTION SUMMARY or a mail body that MENTIONS the block — a mention is not an emission. For (d)/(e): ${residualDeRemedy(agentReturns.dirs, agentReturns.pattern)} A block you VERIFY persisted is a MATCHER miss — cite it, never re-persist (duplicate entry).`);
 if (likelyRewritten.length > 0)
   notes.push(`🔎 ${likelyRewritten.length} block(s) LIKELY-REWRITTEN — downgraded WITH receipt, never silently credited: ${likelyRewritten.map((r) => `«${r.header}» ← ${srcOf(r.header)} — ${r.hits}/${r.shingles} shingles in the anchor-diff (e.g. "${r.sample}")`).join(" · ")}. Spot-check a receipt; a wrong one is UN-PERSISTED — treat it as accused.`);
 if (echoedInArtifact.length > 0)
@@ -2555,7 +2764,7 @@ if (unclassified > 0)
 if (deepPassRan) {
   if (dpPlanned == null)
     blind.push(
-      "deep pass ran but this wrap's plan was found in neither place it can be read from — no slice-count line in REPLY TEXT at or after this wrap began, and no this-wrap `dp-returns-<run>/` folder with slice files in the session scratchpad → COVERAGE unverifiable (state the plan line as reply text, and write the per-slice stubs at dispatch; see .claude/skills/deep-pass/SKILL.md)",
+      "deep pass ran but this wrap's plan was found in neither place it can be read from — no slice-count line in REPLY TEXT at or after this wrap began, and no this-wrap `dp-returns-<run>/` folder with slice files in the session temp scratchpad or the repo's scratchpad/session-<sid8>/ → COVERAGE unverifiable (state the plan line as reply text, and write the per-slice stubs at dispatch; see .claude/skills/deep-pass/SKILL.md)",
     );
   else if (dpPlan.source === "file" && dpFileIncomplete(dpPlan.file))
     findings.push(
@@ -2598,12 +2807,12 @@ if (deepPassRan) {
 }
 const dpSkip = dpSkipVerdict({ fired: deepPassFired, ran: deepPassRan, planned: dpPlanned, declared: dpDeclaredResidue(dpText) });
 if (dpSkip === "halted")
-  notes.push(`ℹ️  deep-pass HALTED BY DECLARATION: a plan of ${dpPlanned} slices was stated, fewer than two slices were dispatched, and the unread region is named in-transcript — the /deep-pass --sonnet stop's outcome. Not a finding; the owner's answer decides the re-run.`);
+  notes.push(`ℹ️  deep-pass HALTED BY DECLARATION: a plan of ${dpPlanned} slices was stated, fewer than two slices were dispatched, and the unread region is named in-transcript — the /deep-pass served-model stop's outcome (every run without --opus). Not a finding; the owner's answer decides the re-run.`);
 else if (dpSkip === "skipped")
   findings.push(`⚠️  DEEP-PASS SKIPPED: ${strippedBytes} stripped transcript bytes > 3000000 + compaction present → Step 1b-DEEP fired, but no parallel deep-pass dispatch detected. Run it (don't rationalize "in-context").`);
 // The post-compact marker: an uncleared marker BLOCKS the ✅. Presence is the finding; `focus` only picks the remedy.
 if (markerOwed) findings.push(postCompactFinding());   // PRESENCE, not content
-else if (markerDeferred) notes.push(`ℹ️  DEFERRED: Claude Code fired its pre-compaction hook (${postCompactPending}) and no compaction has landed — an automatic one fires early, a manual /compact can be refused at the session limit; /post-compact Step 1 deferred it and the marker stands on purpose. Not a finding — it becomes one the moment a compaction boundary lands.`);
+else if (markerDeferred) notes.push(`ℹ️  POST-COMPACT DEFERRED: Claude Code fired its pre-compaction hook (${postCompactPending}) and no compaction has landed — an automatic one fires early, a manual /compact can be refused at the session limit; /post-compact Step 1 deferred it and the marker stands on purpose. Not a finding — it becomes one the moment a compaction boundary lands.`);
 
 // Iron Law #6 leg — notes only, so it can never move the verdict or the exit code (see WRAP_SUBSKILLS).
 let subSkills = null;
@@ -2627,14 +2836,14 @@ if (afterRecoveryLine) notes.push(afterRecoveryLine);
 for (const problem of smokeSkipProblems(smoke.skip, smoke.seen)) blind.push(problem);
 const verdict = deriveVerdict(blind.length, findings.length, likelyRewritten.length);
 if (asJson) {
-  console.log(JSON.stringify({ ok: verdict === "CLEAN", verdict, blind, skipped: smoke.skipped, notes, emitted, emittedNone, unclassified, persisted, persistNote, unmatchedHeaders, likelyRewritten, echoedInArtifact, delta, deepPassFired, deepPassRan, markerPresent, postCompactPending, pendingFocus, postCompactDeferred: markerDeferred, anchorNote, tasksNote, subSkills, afterRecovery, findings }));
+  console.log(JSON.stringify({ ok: verdict === "CLEAN", verdict, blind, skipped: smoke.skipped, notes, emitted, emittedNone, unclassified, persisted, persistNote, unmatchedHeaders, likelyRewritten, echoedInArtifact, delta, deepPassFired, deepPassRan, markerPresent, postCompactPending, pendingFocus, postCompactDeferred: markerDeferred, anchorNote, tasksNote, subSkills, afterRecovery, findings, ...(screenWords.length ? { screenHeld, screenFailed } : {}) }));
 } else {
   console.log(`wrap-reconcile (warn-mode) — transcript ${nLines} lines`);
   console.log(`  memory-updates: ${emitted} emitted (${emittedNone} None-skips, ${unclassified} unclassified) · ${persisted == null ? "?" : persisted} persisted${persistNote ? ` [${persistNote}]` : ""}${anchorNote ? ` [${anchorNote}]` : ""}`);
   console.log(`  deep-pass: fired=${deepPassFired} ran=${deepPassRan}`);
   console.log(`  post-compact marker: ${markerOwed ? `PENDING (focus=${pendingFocus})` : markerDeferred ? "DEFERRED (hook fired, no compaction landed)" : "cleared"}`);
   console.log(`  step-probes: 0 (wrapping-stamp; the completion stamp is the open item noted below) · 7d (arch-counts) = artifact-bearing → findings; 7e (distill) · 7h (defer-triggers) · plan clock-labels = surface-bearing → printed above`);
-  console.log(`  coverage: COMPUTED = memory-delta + deep-pass + post-compact-marker + the 4 step-probes + the plan clock-label note + the sub-skill invocation check (Iron Law #6, report-only) + the self-started-wrap-after-a-recovery check (report-only). Every OTHER wrap step is still SELF-ATTESTED (cite its artifact inline; a new mandatory step → add a probe here or list it as UNVERIFIED, same commit)`);
+  console.log(`  coverage: COMPUTED = memory-delta + deep-pass + post-compact-marker + the 4 step-probes + the plan clock-label note + the sub-skill invocation check (Iron Law #6, report-only) + the self-started-wrap-after-a-recovery check (report-only). Every OTHER wrap step is still SELF-ATTESTED, Step 6c's plan rows UNVERIFIED among them, probe trigger in wrap references/full-text-2-6.md § Step 6c (cite its artifact inline; a new mandatory step → add a probe here or list it as UNVERIFIED, same commit)`);
   if (blind.length) { console.log(""); console.log(`  ⚠️  BLIND — could NOT verify completeness (this is NOT a pass): ${blind.join("; ")}. Verify the persists manually before claiming complete.`); }
   if (findings.length) { console.log(""); findings.forEach((f) => console.log("  " + f)); }
   for (const n of notes) console.log(`  ${n}`);

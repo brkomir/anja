@@ -114,6 +114,14 @@ class Rig:
     def turn_marker(self):
         return os.path.exists(os.path.join(self.state, f'keep-warm-turn-{SID8}'))
 
+    def forget_pass(self):
+        """Drop the gate's last_pass, for an arm that re-runs a due ping seconds after a pass on one rig: a real second
+        pass is at least 33 minutes later, and the duplicate-timer block (DUP_PASS_S, section 17) would stop it."""
+        p = os.path.join(self.state, f'keep-warm-{SID8}.json')
+        st = json.load(open(p))
+        st.pop('last_pass', None)
+        json.dump(st, open(p, 'w'))
+
 
 def check(name, cond, detail=''):
     global fails
@@ -610,7 +618,7 @@ _6b = [ln for ln in open(os.path.join(ROOT, '.claude', 'skills', 'pause', 'SKILL
 check('/pause --cold removes a leftover keep-warm-pause window (pause/SKILL.md 6b)',
       len(_6b) == 1 and 'rm -f .claude/state/keep-warm-pause-<sid8>' in _6b[0], _6b[:1])
 # 12e. a step that deletes the keep-warm timer must drop the armed marker too, or keep-warm-arm-reminder.sh stays
-#      silenced with no timer behind it: /standby 1b and /keep-warm off step 2
+#      silenced with no timer behind it: /standby 1b, /keep-warm off step 2 and /pre-compact step 1
 # the enter section only: the resume section has its own step 1b (the mail read)
 #   a renamed resume heading makes the split a no-op, so the arm names a missing heading instead of showing a good 1b line
 _sb = open(os.path.join(ROOT, '.claude', 'skills', 'standby', 'SKILL.md')).read()
@@ -624,6 +632,9 @@ _off = open(os.path.join(ROOT, '.claude', 'skills', 'keep-warm', 'SKILL.md')).re
 _off2 = [ln for ln in _off.splitlines() if ln.startswith('2. ')]
 check('/keep-warm off drops the armed marker with the timer (keep-warm/SKILL.md off step 2)',
       len(_off2) == 1 and 'rm -f .claude/state/keep-warm-armed-<sid8>' in _off2[0], _off2[:1])
+_pc1 = [ln for ln in open(os.path.join(ROOT, '.claude', 'skills', 'pre-compact', 'SKILL.md')) if ln.startswith('1. **The listener')]
+check('/pre-compact drops the keep-warm armed marker with the timer (pre-compact/SKILL.md step 1)',
+      len(_pc1) == 1 and '`[keep-warm]`' in _pc1[0] and 'rm -f .claude/state/keep-warm-armed-<sid8>' in _pc1[0], _pc1[:1])
 
 # 13. tool block: only an epoch the gate wrote can deny; anything else reads as a stale marker
 r = Rig()
@@ -804,17 +815,27 @@ r.touch(f'post-compact-deferred-{SID}', 'x')
 rc, out = r.gate(PING, T0)
 check('same refusal with a deferred-compaction marker -> no recovery line', recovery_of(out) is None and not rec_marker(r), out)
 
-# a seat that had gone quiet by its own choice: two empty expiries in a row, nobody spoke between
+# a seat that had gone quiet by its own choice: three empty expiries in a row, nobody spoke between (3 quiet half-hours;
+# the second quiet expiry was the stop before the count was raised)
 r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'),
                                               lambda p: said(p, T0 - 62 * 60 + 5, 'Leaving the listener off.')))
 rc, out = r.gate(PING, T0)
-check('second quiet expiry in a row refused (the seat had gone quiet) -> plain PASS, no recovery',
+check('second quiet expiry in a row refused -> recovery (the idle stop is the THIRD quiet one, so the seat was still re-arming)',
+      bool(recovery_of(out)), out)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 124 * 60, EXPIRY_QUIET, promptSource='system'),
+                                              lambda p: said(p, T0 - 124 * 60 + 5, 'Re-armed.'),
+                                              lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'),
+                                              lambda p: said(p, T0 - 62 * 60 + 5, 'Leaving the listener off.')))
+rc, out = r.gate(PING, T0)
+check('third quiet expiry in a row refused (the seat had gone quiet) -> plain PASS, no recovery',
       rc == 0 and out == '' and not rec_marker(r), out)
-r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'),
+r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 124 * 60, EXPIRY_QUIET, promptSource='system'),
+                                              lambda p: said(p, T0 - 124 * 60 + 5, 'Re-armed.'),
+                                              lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'),
                                               lambda p: note(p, T0 - 50 * 60, 'check these claims', promptSource='typed'),
                                               lambda p: said(p, T0 - 50 * 60 + 5, 'Checked.')))
 rc, out = r.gate(PING, T0)
-check('quiet expiry refused, but the owner spoke after the previous quiet one -> recovery', bool(recovery_of(out)), out)
+check('third quiet expiry refused, but the owner spoke after the second quiet one -> recovery', bool(recovery_of(out)), out)
 r = refusal_rig(trigger=EXPIRY_QUIET)
 rc, out = r.gate(PING, T0)
 check('one quiet expiry refused, no earlier expiry in the tail -> recovery', bool(recovery_of(out)), out)
@@ -846,6 +867,32 @@ r = refusal_rig()
 r.touch(f'mail-listen-{SID8}.pid', '999999\n')                       # a stale pid file: the process is gone
 rc, out = r.gate(PING, T0)
 check('stale pid file (no such process) -> recovery', bool(recovery_of(out)), out)
+# one copy with scripts/session_status.listener_alive (from a review): a pid we may not signal is
+# decided by its command line, and an out-of-range pid is a dead listener, never a gate error
+for label, body in (('pid 1 (EPERM, not a mail-listen)', '1\n'), ('an out-of-range pid', '99999999999999999999\n')):
+    r = refusal_rig()
+    r.touch(f'mail-listen-{SID8}.pid', body)
+    rc, out = r.gate(PING, T0)
+    check(f'{label} in the pid file -> recovery', bool(recovery_of(out)), out)
+# the doubt direction (from a review): a missing, raising or incomplete session_status.py reads ALIVE, so
+# no recovery line; the working copy in the same tree shape prints one, so the arm reaches listener_alive
+for label, body in (('missing', None), ('raising', 'raise RuntimeError("broken")\n'), ('without listener_alive', 'X = 1\n'),
+                    ('a working', open(os.path.join(ROOT, 'scripts', 'session_status.py')).read())):
+    r = refusal_rig()
+    r.touch(f'mail-listen-{SID8}.pid', '999999\n')                   # dead: a working module would recover it
+    tree = os.path.join(r.dir, 'tree')
+    os.makedirs(os.path.join(tree, '.claude', 'hooks'))
+    os.makedirs(os.path.join(tree, 'scripts'))
+    g = os.path.join(tree, '.claude', 'hooks', 'keep-warm-gate.py')
+    with open(GATE) as src, open(g, 'w') as dst:
+        dst.write(src.read())
+    if body is not None:
+        with open(os.path.join(tree, 'scripts', 'session_status.py'), 'w') as f:
+            f.write(body)
+    rc, out = r.gate(PING, T0, gate=g)
+    want = label == 'a working'
+    check(f'{label} session_status.py beside the gate -> ' + ('recovery' if want else 'plain PASS, no recovery (a doubt reads alive)'),
+          bool(recovery_of(out)) if want else (rc == 0 and out == ''), out)
 
 # a recovery ping that did not re-arm is retried by the next one; ping turns are skipped when walking back
 r = refusal_rig()
@@ -920,6 +967,8 @@ safety_refusal(r.tx, A + 12)
 rc, out = r.gate(PING, T0)
 check('a refused expiry turn that ran a tool and loaded a skill (isMeta) -> recovery', bool(recovery_of(out)), out)
 r = bare_rig()
+note(r.tx, A - 7400, EXPIRY_QUIET, promptSource='system')
+said(r.tx, A - 7380, 'Re-armed.')
 note(r.tx, A - 3700, EXPIRY_QUIET, promptSource='system')
 said(r.tx, A - 3680, 'Leaving the listener off.')
 raw(r.tx, {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': iso(A - 2000)})
@@ -928,7 +977,7 @@ note(r.tx, A, EXPIRY_QUIET, promptSource='system')
 note(r.tx, A + 1, SAFETY_NOTE, isMeta=True)
 safety_refusal(r.tx, A + 9)
 rc, out = r.gate(PING, T0)
-check('second quiet expiry refused, the first one behind a compaction summary -> no recovery', recovery_of(out) is None, out)
+check('third quiet expiry refused, the earlier two behind a compaction summary -> no recovery', recovery_of(out) is None, out)
 r = bare_rig()
 note(r.tx, A, EXPIRY_BUSY, promptSource='system')
 said(r.tx, A + 5, 'Re-armed.')
@@ -948,10 +997,12 @@ r = refusal_rig(trigger=QUOTING_EVENT)
 rc, out = r.gate(PING, T0)
 check('refused reply to a mail EVENT whose body quotes the expiry words -> no recovery (the harness shape is matched whole)',
       recovery_of(out) is None, out)
-r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 62 * 60, OTHER.replace('2 events', 'no events'), promptSource='system'),
+r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 124 * 60, EXPIRY_QUIET, promptSource='system'),
+                                              lambda p: said(p, T0 - 124 * 60 + 5, 'ok'),
+                                              lambda p: note(p, T0 - 62 * 60, OTHER.replace('2 events', 'no events'), promptSource='system'),
                                               lambda p: said(p, T0 - 62 * 60 + 5, 'ok')))
 rc, out = r.gate(PING, T0)
-check('own quiet expiry refused, the previous quiet expiry was another Monitor -> recovery', bool(recovery_of(out)), out)
+check('own quiet expiry refused after an own quiet one, another Monitor\'s quiet expiry between them (counted, it would make three) -> recovery', bool(recovery_of(out)), out)
 r = bare_rig()
 note(r.tx, A, EXPIRY_BUSY, promptSource='system')
 rc, out = r.gate(PING, T0)
@@ -965,27 +1016,30 @@ try:
 finally:
     other_proc.kill()
     other_proc.wait()
-r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'),
+r = refusal_rig(trigger=EXPIRY_QUIET, before=(lambda p: note(p, T0 - 124 * 60, EXPIRY_QUIET, promptSource='system'),
+                                              lambda p: said(p, T0 - 124 * 60 + 5, 'ok'),
+                                              lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'),
                                               lambda p: said(p, T0 - 62 * 60 + 5, 'ok')))
 r.touch(f'review-hub-active-{SID8}')
 rc, out = r.gate(PING, T0)
-check('a review hub whose second quiet expiry was refused -> recovery (a hub is owed mail)',
+check('a review hub whose third quiet expiry was refused -> recovery (a hub is owed mail)',
       'mail-listen --poll 30 --rebroadcast-hours 48`' in (recovery_of(out) or ''), out)
 # From a review (its patch applied verbatim): the hand-merged clauses no arm above pins.
 # Each arm is the only one that reds its mutant: the quiet walk's attachment stop, its peer-turn break, its typed
 # break, and _owner_queued's origin test; the last is an earlier finding's queued arm.
-QUIET1 = (lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'), lambda p: said(p, T0 - 62 * 60 + 5, 'ok'))
-r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET1 + (lambda p: queued_owner(p, T0 - 50 * 60, 'keep going'),))
+QUIET2 = (lambda p: note(p, T0 - 124 * 60, EXPIRY_QUIET, promptSource='system'), lambda p: said(p, T0 - 124 * 60 + 5, 'ok'),
+          lambda p: note(p, T0 - 62 * 60, EXPIRY_QUIET, promptSource='system'), lambda p: said(p, T0 - 62 * 60 + 5, 'ok'))
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET2 + (lambda p: queued_owner(p, T0 - 50 * 60, 'keep going'),))
 rc, out = r.gate(PING, T0)
-check('second quiet expiry refused, the owner spoke (queued) between the two -> recovery (not an idle seat)', bool(recovery_of(out)), out)
-r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET1 + (lambda p: note(p, T0 - 50 * 60, PEER, promptSource='system', isMeta=True),
+check('third quiet expiry refused, the owner spoke (queued) between the last two -> recovery (not an idle seat)', bool(recovery_of(out)), out)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET2 + (lambda p: note(p, T0 - 50 * 60, PEER, promptSource='system', isMeta=True),
                                                        lambda p: said(p, T0 - 50 * 60 + 5, 'Answered the peer.')))
 rc, out = r.gate(PING, T0)
-check('second quiet expiry refused, an isMeta peer-message turn between the two -> recovery (work between)', bool(recovery_of(out)), out)
-r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET1 + (lambda p: note(p, T0 - 50 * 60, '<task-notification> what was this?', promptSource='typed'),
+check('third quiet expiry refused, an isMeta peer-message turn between the last two -> recovery (work between)', bool(recovery_of(out)), out)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET2 + (lambda p: note(p, T0 - 50 * 60, '<task-notification> what was this?', promptSource='typed'),
                                                        lambda p: said(p, T0 - 50 * 60 + 5, 'Explained.')))
 rc, out = r.gate(PING, T0)
-check('second quiet expiry refused, the owner TYPED a harness-prefixed message between the two -> recovery', bool(recovery_of(out)), out)
+check('third quiet expiry refused, the owner TYPED a harness-prefixed message between the last two -> recovery', bool(recovery_of(out)), out)
 r = bare_rig()
 note(r.tx, A, EXPIRY_BUSY, promptSource='system')
 raw(r.tx, {'type': 'attachment', 'timestamp': iso(A + 1), 'attachment': {'type': 'queued_command', 'commandMode': 'prompt', 'isMeta': True,
@@ -1003,16 +1057,47 @@ said(r.tx, T0 - 10 * 60 + 3, 'Answered.')
 rc, out = r.gate(PING, T0)
 check('an owner message typed while busy (promptSource queued) that starts with the ping text is the owner -> no recovery',
       recovery_of(out) is None, out)
-r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET1 + (lambda p: note(p, T0 - 50 * 60, '<task-notification> and this?', promptSource='suggestion_accepted'),
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET2 + (lambda p: note(p, T0 - 50 * 60, '<task-notification> and this?', promptSource='suggestion_accepted'),
                                                        lambda p: said(p, T0 - 50 * 60 + 5, 'Explained.')))
 rc, out = r.gate(PING, T0)
-check('second quiet expiry refused, an owner suggestion_accepted message between the two -> recovery (the quiet walk)',
+check('third quiet expiry refused, an owner suggestion_accepted message between the last two -> recovery (the quiet walk)',
       bool(recovery_of(out)), out)
-r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET1 + (lambda p: note(p, T0 - 50 * 60, '<task-notification> and this?', promptSource='queued'),
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET2 + (lambda p: note(p, T0 - 50 * 60, '<task-notification> and this?', promptSource='queued'),
                                                        lambda p: said(p, T0 - 50 * 60 + 5, 'Explained.')))
 rc, out = r.gate(PING, T0)
-check('second quiet expiry refused, an owner message queued while busy (promptSource queued) between the two -> recovery (the quiet walk)',
+check('third quiet expiry refused, an owner message queued while busy (promptSource queued) between the last two -> recovery (the quiet walk)',
       bool(recovery_of(out)), out)
+# The walk crosses two gaps (three quiet expiries): a busy expiry stops the count in either gap, and the owner's
+# queued or typed words stop it in the FAR gap too, between the first and the second quiet expiry (a review found
+# every arm above interrupts only the near gap, so a break read only before the first count stayed green).
+QUIETED = lambda t, text=EXPIRY_QUIET: (lambda p: note(p, t, text, promptSource='system'), lambda p: said(p, t + 5, 'ok'))
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIETED(T0 - 124 * 60) + QUIETED(T0 - 62 * 60, EXPIRY_BUSY))
+rc, out = r.gate(PING, T0)
+check('quiet expiry refused, a busy expiry just before it, a quiet one before that -> recovery (busy breaks the count)', bool(recovery_of(out)), out)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIETED(T0 - 124 * 60, EXPIRY_BUSY) + QUIETED(T0 - 62 * 60))
+rc, out = r.gate(PING, T0)
+check('quiet expiry refused after one quiet one, a busy expiry before that -> recovery (busy breaks the far gap)', bool(recovery_of(out)), out)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIETED(T0 - 124 * 60) + (lambda p: queued_owner(p, T0 - 100 * 60, 'keep going'),) + QUIETED(T0 - 62 * 60))
+rc, out = r.gate(PING, T0)
+check('third quiet expiry refused, the owner spoke (queued) between the first two -> recovery (the far gap)', bool(recovery_of(out)), out)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIETED(T0 - 124 * 60) + (lambda p: note(p, T0 - 100 * 60, 'check these claims', promptSource='typed'),
+                                                                      lambda p: said(p, T0 - 100 * 60 + 5, 'Checked.')) + QUIETED(T0 - 62 * 60))
+rc, out = r.gate(PING, T0)
+check('third quiet expiry refused, the owner typed between the first two -> recovery (the far gap)', bool(recovery_of(out)), out)
+# The gate's count and the arm-reminder hook's words are one rule in two files that move together: pin them.
+_n = runpy.run_path(GATE, run_name='kw_gate_constants')['IDLE_QUIET_EXPIRIES']
+_w = {2: 'TWO', 3: 'THREE', 4: 'FOUR', 5: 'FIVE'}.get(_n, str(_n))
+_rem = open(os.path.join(ROOT, '.claude', 'hooks', 'mail-listen-arm-reminder.sh')).read()
+check(f'the arm-reminder directive states the gate\'s idle stop ({_n}): "last {_w} expiries", "{_n} quiet half-hours"',
+      f'last {_w} expiries' in _rem and f'{_n} quiet half-hours' in _rem, _n)
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIET2 + (lambda p: note(p, T0 - 50 * 60, '<task-notification>\n<task-id>bg1</task-id>\n<summary>Background command "eval" completed</summary>\n</task-notification>', promptSource='system'),
+                                                       lambda p: said(p, T0 - 50 * 60 + 5, 'Read the run result.')))
+rc, out = r.gate(PING, T0)
+check('third quiet expiry refused, a background-task result turn between the last two -> recovery (work between)', bool(recovery_of(out)), out)
+OTHER_QUIET = OTHER.replace('with 2 events delivered', 'with no events delivered')
+r = refusal_rig(trigger=EXPIRY_QUIET, before=QUIETED(T0 - 124 * 60) + QUIETED(T0 - 93 * 60, OTHER_QUIET) + QUIETED(T0 - 62 * 60))
+rc, out = r.gate(PING, T0)
+check('third quiet expiry refused, another Monitor\'s quiet expiry between the first two -> recovery (any other turn breaks the walk)', bool(recovery_of(out)), out)
 # the recovery line overrides the OLD timer wording by name (seats armed before the change still carry it)
 r = refusal_rig()
 rc, out = r.gate(PING, T0)
@@ -1023,13 +1108,14 @@ check('the recovery line names and overrides the old timer wording (out of scope
 r = refusal_rig()
 r.gate(PING, T0)
 r.touch(f'post-compact-pending-{SID}', 'compacted=x trigger=auto focus=no')
+r.forget_pass()
 rc, out = r.gate(PING, T0 + 60)                                    # still due; the compaction was only prepared: DEFERRED, passes
 check('a later PASSING ping that earns no recovery removes the earlier recovery marker',
       not blocked(out) and r.turn_marker() and not rec_marker(r), (out, rec_marker(r)))
 
-# the desktop notification when a session's reply is refused: once per refused reply, whatever turn was refused,
-# on the first timer tick that reads the transcript, passed or blocked. The first build covered only the listener
-# case on a passing ping.
+# the desktop notification when a session's reply is refused: once per refused turn, whatever turn was refused,
+# on the first timer tick that finds it newest, passed or blocked (a pending recovery or a stop included). The first
+# build covered only the listener case on a passing ping.
 def notes(r):
     p = os.path.join(r.dir, 'notify.log')
     return open(p).read().splitlines() if os.path.exists(p) else []
@@ -1042,9 +1128,74 @@ n_ = notes(r)
 check('listener-expiry refusal -> ONE notification naming the session, the time and the restart',
       len(n_) == 1 and 'moderation-spinoff' in n_[0] and iso(A + 10)[11:16] in n_[0] and 'restarts it' in n_[0]
       and last_fire(r).get('refusal_notice', {}).get('notified') is True, (n_, last_fire(r)))
+r.forget_pass()
 rc, out = r.gate(PING, T0 + 60)                                    # the next due ping retries the same refusal
 check('the next ping retrying the SAME refusal -> recovery line again, no second notification',
       bool(recovery_of(out)) and len(notes(r)) == 1, (out, notes(r)))
+# a refusal while an APPLIED compaction is still pending its recovery: the ping blocks, the notice still posts
+# (2026-11-08: 6 refused replies 02:24-03:25Z with 0 notices; refusals cluster right after a compaction)
+r = refusal_rig(before=NAMED + (lambda p: boundary(p, T0 - 1900),))
+r.touch(f'post-compact-pending-{SID}', MARKER)
+rc, out = r.gate(PING, T0)
+n_ = notes(r)
+check('refusal with an applied compaction pending -> ping BLOCKS (pending), ONE notification, no restart promised',
+      blocked(out) and 'pending' in out and len(n_) == 1 and 'moderation-spinoff' in n_[0] and 'restarts it' not in n_[0]
+      and 'is not running' in n_[0] and last_fire(r).get('refusal_notice', {}).get('notified') is True, (out, n_, last_fire(r)))
+os.remove(os.path.join(r.state, f'post-compact-pending-{SID}'))  # its recovery ran: the next tick reads the same refusal
+rc, out = r.gate(PING, T0 + 60)
+check('the next normal tick after that pending tick, SAME refusal -> no second notification', len(notes(r)) == 1, notes(r))
+# the stop rule's check runs after the pending one, so a stopped seat whose compaction applied posts too
+r = refusal_rig(before=NAMED + (lambda p: boundary(p, T0 - 1900),))
+r.touch(f'post-compact-pending-{SID}', MARKER)
+r.touch(f'keep-warm-{SID8}.json', json.dumps({'stopped': True, 'stop_reason': 'x'}))
+rc, out = r.gate(PING, T0)
+check('a stopped seat with an applied compaction pending -> ping BLOCKS (pending), ONE notification',
+      blocked(out) and 'pending' in out and len(notes(r)) == 1, (out, notes(r)))
+# the stop rule is automatic (14 passed pings, no owner message), not a park he chose: a refusal there posts too
+r = refusal_rig(before=NAMED)
+r.touch(f'keep-warm-{SID8}.json', json.dumps({'stopped': True, 'stop_reason': 'x'}))
+rc, out = r.gate(PING, T0)
+check('a seat stopped by the stop rule, no compaction pending -> ping BLOCKS (stopped), ONE notification',
+      blocked(out) and 'stopped' in out and len(notes(r)) == 1 and 'moderation-spinoff' in notes(r)[0]
+      and 'restarts it' not in notes(r)[0] and 'is not running' in notes(r)[0], (out, notes(r)))
+# a block no later ping lifts (the countdown already at zero) never promises a restart either
+r = refusal_rig(before=NAMED)
+r.status(cache_expires_at=T0 - 60)
+rc, out = r.gate(PING, T0)
+check('refused listener expiry, cache countdown already at zero -> ping BLOCKS, ONE notification, no restart promised',
+      blocked(out) and len(notes(r)) == 1 and 'restarts it' not in notes(r)[0] and 'is not running' in notes(r)[0], (out, notes(r)))
+# the other blocks no later ping lifts: no request in the tail, the 5-minute tier, a cold gap, too close to expiry
+def dead_end_rig(last_min=35, tier='1h', reqs=True, status=True):
+    r = Rig()
+    transcript(r.tx, [(T0 - 7200, 0, 300_000, tier), (T0 - last_min * 60, 400_000, 2_000, tier)] if reqs else [])
+    NAMED[0](r.tx)
+    note(r.tx, A, EXPIRY_BUSY, promptSource='system')
+    note(r.tx, A + 2, SAFETY_NOTE, isMeta=True)
+    safety_refusal(r.tx, A + 10)
+    if status:
+        r.status(cache_expires_at=T0 - last_min * 60 + 3600)
+    return r
+
+
+for label, kw, at, why in (('no main request in the tail', {'reqs': False}, T0, 'no main-conversation request'),
+                           ('the 5-minute tier', {'tier': '5m'}, T0, 'cache tier is 5m'),
+                           ('no status line, 60 min gap', {'status': False}, T0 + 25 * 60, 'cache already cold'),
+                           ('2 min left on the countdown', {'last_min': 58}, T0, 'too close to expiry')):
+    r = dead_end_rig(**kw)
+    rc, out = r.gate(PING, at)
+    check(f'refused listener expiry, {label} -> ping BLOCKS, ONE notification, no restart promised',
+          blocked(out) and why in out and len(notes(r)) == 1 and 'restarts it' not in notes(r)[0]
+          and 'is not running' in notes(r)[0], (out, notes(r)))
+# and with NO refusal in the transcript, neither blocked path posts anything
+for label, state in (('an applied compaction pending', None), ('the stop rule', {'stopped': True, 'stop_reason': 'x'})):
+    r = due_rig()
+    if state:
+        r.touch(f'keep-warm-{SID8}.json', json.dumps(state))
+    else:
+        r.touch(f'post-compact-pending-{SID}', MARKER)
+        boundary(r.tx, T0 - 1800)
+    rc, out = r.gate(PING, T0)
+    check(f'no refused reply, {label} -> ping BLOCKS, no notification', blocked(out) and notes(r) == [], (out, notes(r)))
 for trig, label in (('please look at the hub verdict', 'an owner message'), (MAIL_EVENT, 'a review verdict mail event')):
     r = refusal_rig(trigger=trig, before=NAMED)
     rc, out = r.gate(PING, T0)
@@ -1080,6 +1231,7 @@ r.gate('back now', T0 + 30)
 note(r.tx, T0 + 40, MAIL_EVENT, promptSource='system')
 note(r.tx, T0 + 41, SAFETY_NOTE, isMeta=True)
 safety_refusal(r.tx, T0 + 50)
+r.forget_pass()
 r.gate(PING, T0 + 60)
 check('a NEW refusal later -> a second notification', len(notes(r)) == 2, notes(r))
 
@@ -1240,11 +1392,13 @@ check('two racing listener calls on one recovery marker -> exactly one allowed, 
 # a review (its patch applied verbatim but for 2 hunks that only respelled
 # STOP as 14): the queued-owner flag's two readers, the quiet walk's own owner stop, and the notice read after the decision
 r = refusal_rig(trigger=EXPIRY_QUIET, before=(
+    lambda p: note(p, A - 3600, EXPIRY_QUIET, promptSource='system'),
+    lambda p: said(p, A - 3595, 'ok'),
     lambda p: note(p, A - 1800, EXPIRY_QUIET, promptSource='system'),
     lambda p: queued_owner(p, A - 1799, 'keep it running, I will write soon'),
     lambda p: said(p, A - 1795, 'Leaving it off.')))
 rc, out = r.gate(PING, T0)
-check('two quiet expiries with the owner queued between them -> not an idle seat, recovery',
+check('three quiet expiries with the owner queued between the last two -> not an idle seat, recovery',
       recovery_of(out) is not None and rec_marker(r), out)
 r = bare_rig()
 note(r.tx, A, 'please look at the hub verdict', promptSource='typed')
@@ -1297,6 +1451,718 @@ rc, out = r.gate(PING, T0)
 fl = last_fire(r) if os.path.exists(r.log) else {'refusal_notice': {'error': 'no fire line'}}
 check('a string-message user record after the refused expiry reads as a newer turn: pass, no recovery, no notice error (_msg)',
       rc == 0 and not blocked(out) and recovery_of(out) is None and 'error' not in fl.get('refusal_notice', {}), (out, fl))
+
+# 17. timer renewal. One session's timer hit Claude Code's 7-day expiry of recurring jobs with the owner away
+#     (2026-11-28): the armed marker was aged by its MTIME, a touch 12 h after the job's creation
+#     kept the arm reminder silent past the job's death, and nothing but an owner prompt could re-arm it.
+#     A: keep-warm-armed-marker.sh writes the CronCreate epoch into the marker and the reminder ages it by that.
+#     B: a passing ping on a timer >= 6 days old names one CronCreate of a fresh timer; the tool block admits only it.
+MARKHOOK = os.path.join(ROOT, '.claude', 'hooks', 'keep-warm-armed-marker.sh')
+_g = runpy.run_path(GATE, run_name='kw_gate_constants')
+TIMER_CRON, RENEW_AGE_S = _g['TIMER_CRON'], _g['RENEW_AGE_S']
+TIMER_TEXT = _g['timer_prompt']() if 'timer_prompt' in _g else None
+DAY = 86400
+ARMED = f'keep-warm-armed-{SID8}'
+RENEW = f'keep-warm-renew-{SID8}'
+check('timer_prompt() reads the fenced timer prompt from keep-warm SKILL.md, opening with the SENTINEL',
+      isinstance(TIMER_TEXT, str) and TIMER_TEXT.startswith(SENT) and TIMER_TEXT.endswith(_g['TIMER_TAIL']), (TIMER_TEXT or '')[:80])
+check('the timer prompt fits CronCreate\'s 1000-character prompt cap (a longer one is stored cut short)',
+      isinstance(TIMER_TEXT, str) and len(TIMER_TEXT) <= 1000, len(TIMER_TEXT or ''))
+_step4 = [ln for ln in open(os.path.join(ROOT, '.claude', 'skills', 'keep-warm', 'SKILL.md')) if ln.startswith('4. `CronCreate`')]
+check(f'the gate\'s TIMER_CRON "{TIMER_CRON}" is the cron keep-warm SKILL.md step 4 arms (a drift renews onto another string)',
+      len(_step4) == 1 and f'cron `{TIMER_CRON}`' in _step4[0], _step4)
+check('RENEW_AGE_S is 6 days (the job dies at 7, ticks every 15 min: a full day of margin)', RENEW_AGE_S == 6 * DAY, RENEW_AGE_S)
+_rem_src = open(REMINDER).read()
+check(f'TIMER_EXPIRY_S ({_g["TIMER_EXPIRY_S"]}) is the expiry the arm reminder ages a recorded epoch by, and RENEW_AGE_S is under it',
+      f'-lt {_g["TIMER_EXPIRY_S"]} ]' in _rem_src and RENEW_AGE_S < _g['TIMER_EXPIRY_S'], _g['TIMER_EXPIRY_S'])
+
+
+def mark_hook(state, prompt, recurring=True):
+    p = {'session_id': SID, 'tool_name': 'CronCreate', 'tool_input': {'cron': TIMER_CRON, 'prompt': prompt, 'recurring': recurring}}
+    env = dict(os.environ, FF_STATE_DIR=state)
+    return subprocess.run(['bash', MARKHOOK], input=json.dumps(p), capture_output=True, text=True, env=env).returncode
+
+
+def body(state, name=ARMED):
+    p = os.path.join(state, name)
+    return open(p).read() if os.path.exists(p) else None
+
+
+# A1. the marker hook records the creation epoch, and a re-arm (a renewal) re-stamps it
+r = Rig()
+before = int(time.time())
+rc = mark_hook(r.state, TIMER_TEXT or PING)
+after = int(time.time())
+b = (body(r.state) or '').strip()
+check('A: the timer CronCreate writes its epoch INTO the armed marker', rc == 0 and b.isdigit() and before <= int(b) <= after, b)
+r.touch(ARMED, f'{before - 6 * DAY}\n')
+mark_hook(r.state, TIMER_TEXT or PING)
+b2 = (body(r.state) or '').strip()
+check('A: a later timer CronCreate (the renewal) re-stamps the epoch', b2.isdigit() and int(b2) >= before, b2)
+r.touch(ARMED, f'{before - 3 * DAY}\n')
+subprocess.run(['touch', os.path.join(r.state, ARMED)])          # SKILL.md step 3, after a compaction
+check('A: a later touch (skill step 3) leaves the recorded epoch as it was', body(r.state) == f'{before - 3 * DAY}\n', body(r.state))
+mark_hook(r.state, 'check the deploy')
+check('A: an unrelated CronCreate leaves the recorded epoch as it was', body(r.state) == f'{before - 3 * DAY}\n', body(r.state))
+mark_hook(r.state, TIMER_TEXT or PING, recurring=False)
+check('A: a one-shot keep-warm CronCreate leaves the recorded epoch as it was', body(r.state) == f'{before - 3 * DAY}\n', body(r.state))
+r = Rig()
+mark_hook(r.state, TIMER_TEXT or PING)
+check('A: the timer CronCreate writes the same epoch to keep-warm-timer-created (the copy no resume drops)',
+      (body(r.state, f'keep-warm-timer-created-{SID8}') or 'x') == (body(r.state) or 'y'), (body(r.state), body(r.state, f'keep-warm-timer-created-{SID8}')))
+
+
+def remind(marker_body, mtime_age_s, side_age_s=None):
+    """keep-warm-arm-reminder.sh over a stub root that is wired and switched on, with this session's armed marker
+    holding marker_body and an mtime mtime_age_s seconds old (None: no marker). Returns how many directives it printed."""
+    root = tempfile.mkdtemp(prefix='kw-rem-test-', dir=RUN_ROOT)
+    os.makedirs(os.path.join(root, '.claude/state'))
+    os.makedirs(os.path.join(root, '.claude/skills/keep-warm'))
+    open(os.path.join(root, '.claude/skills/keep-warm/SKILL.md'), 'w').close()
+    with open(os.path.join(root, '.claude/settings.json'), 'w') as f:
+        json.dump({'hooks': WIRED}, f)
+    open(os.path.join(root, '.claude/state/keep-warm-enabled'), 'w').close()
+    if marker_body is not None:
+        mp = os.path.join(root, '.claude/state', ARMED)
+        with open(mp, 'w') as f:
+            f.write(marker_body)
+        at = time.time() - mtime_age_s
+        os.utime(mp, (at, at))
+    if side_age_s is not None:
+        with open(os.path.join(root, '.claude/state', f'keep-warm-timer-created-{SID8}'), 'w') as f:
+            f.write(f'{int(time.time() - side_age_s)}\n')
+    env = {'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', root), 'CLAUDE_PROJECT_DIR': root}
+    x = subprocess.run(['bash', REMINDER], capture_output=True, text=True, env=env, cwd=root,
+                       input=json.dumps({'session_id': SID, 'prompt': 'do a thing'}))
+    return x.returncode, x.stdout.count('KEEP-WARM NOT ARMED')
+
+
+nr = int(time.time())
+for label, mb, age, want in (
+        ('THE INCIDENT: timer created 8 days ago, marker touched an hour ago -> FIRES (read as expired)', f'{nr - 8 * DAY}\n', 3600, 1),
+        ('timer created 7 days ago to the second -> FIRES', f'{nr - 7 * DAY}\n', 3600, 1),
+        ('timer created 6 days ago, marker touched an hour ago -> silent', f'{nr - 6 * DAY}\n', 3600, 0),
+        ('timer created 6 days ago, marker mtime 8 days old -> silent (the recorded time decides, not the mtime)', f'{nr - 6 * DAY}\n', 8 * DAY, 0),
+        ('empty marker (written before the epoch was recorded), mtime 8 days -> FIRES (mtime fallback)', '', 8 * DAY, 1),
+        ('empty marker, mtime an hour -> silent (mtime fallback)', '', 3600, 0),
+        ('garbage body, mtime 8 days -> FIRES (mtime fallback)', 'x\n', 8 * DAY, 1),
+        ('body stamped a day in the FUTURE, mtime 8 days -> FIRES (a future stamp is not trusted, the mtime decides)', f'{nr + DAY}\n', 8 * DAY, 1),
+        ('body stamped a day in the FUTURE, mtime an hour -> silent', f'{nr + DAY}\n', 3600, 0),
+        ('zero-led body, mtime 8 days -> FIRES (only an epoch the hook wrote counts)', '0800\n', 8 * DAY, 1),
+        ('no marker -> FIRES (control)', None, 0, 1)):
+    check(f'A: arm reminder, {label}', remind(mb, age) == (0, want), remind(mb, age))
+# the RESUME path: session-start.sh dropped the marker, step 3 re-created it empty around the restored job
+for label, mb, age, side, want in (
+        ('THE RESUME: empty marker touched an hour ago, timer created 8 days ago (the copy) -> FIRES', '', 3600, 8 * DAY, 1),
+        ('empty marker touched an hour ago, timer created 2 days ago (the copy) -> silent', '', 3600, 2 * DAY, 0),
+        ('empty marker 8 days old, a copy LATER than the marker (another job) -> the mtime decides, FIRES', '', 8 * DAY, DAY, 1),
+        ('a recorded body beats the copy: body 2 days, copy 8 days -> silent', f'{int(time.time()) - 2 * DAY}\n', 3600, 8 * DAY, 0)):
+    check(f'A: arm reminder, {label}', remind(mb, age, side) == (0, want), remind(mb, age, side))
+
+
+# B. the gate's renewal line
+def renewal_of(out):
+    line = recovery_of(out) or ''
+    m = re.search(r'\n----- BEGIN TIMER PROMPT -----\n(.*)\n----- END TIMER PROMPT -----$', line, re.S)
+    return line, (m.group(1) if m else None)
+
+
+def aged_rig(age_s, body_kind='recorded', at=T0):
+    r = due_rig()
+    if body_kind is not None:
+        r.touch(ARMED, f'{int(at - age_s)}\n' if body_kind == 'recorded' else '')
+        mt = at - (age_s if body_kind == 'mtime' else 3600)        # a recorded marker was touched an hour ago
+        os.utime(os.path.join(r.state, ARMED), (mt, mt))
+    return r
+
+
+r = aged_rig(6 * DAY + 60)
+rc, out = r.gate(PING, T0)
+line, text = renewal_of(out)
+check('B: due ping on a 6-day-old timer -> PASS with ONE line tagged [keep-warm] RECOVERY naming CronCreate and the cron',
+      rc == 0 and not blocked(out) and out.count('hookSpecificOutput') == 1 and line.startswith('[keep-warm] RECOVERY')
+      and 'CronCreate' in line and f'"{TIMER_CRON}"' in line and 'recurring true' in line
+      # the line's whole argument list: one it gains (durable true) must red here, since the tool block admits no other
+      and f'CronCreate with cron "{TIMER_CRON}", recurring true, and as its prompt the text' in line, out[:300])
+check('B: the line carries the timer prompt from keep-warm SKILL.md character for character', text is not None and text == TIMER_TEXT,
+      (text or '')[:80])
+check('B: renewal ping -> renew marker stamped with the turn marker\'s epoch, no recovery marker',
+      body(r.state, RENEW) == f'{int(T0)}\n' and body(r.state, f'keep-warm-turn-{SID8}') == f'{int(T0)}\n' and not rec_marker(r),
+      (body(r.state, RENEW), rec_marker(r)))
+f = last_fire(r)
+check('B: the fire line logs the renewal with the timer age and its source',
+      f.get('renewal', {}).get('source') == 'recorded' and f.get('renewal', {}).get('timer_age_s') == 6 * DAY + 60, f)
+r.gate('back now', T0 + 60)
+check('B: the owner speaking clears the renew marker with the turn marker', body(r.state, RENEW) is None and not r.turn_marker())
+
+r = aged_rig(6 * DAY - 3600)
+rc, out = r.gate(PING, T0)
+check('B: due ping on a timer one hour short of 6 days -> PASS, no line, no renew marker',
+      rc == 0 and out == '' and body(r.state, RENEW) is None and last_fire(r).get('timer_age_s', {}).get('age') == 6 * DAY - 3600,
+      (out, last_fire(r)))
+r = aged_rig(6 * DAY + 60)
+r.status(cache_expires_at=T0 + 50 * 60)
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer on a BLOCKED ping (cache fresh) -> block, no line, no renew marker',
+      blocked(out) and recovery_of(out) is None and body(r.state, RENEW) is None, out)
+# a busy seat sees only "cache fresh" blocks for a day or more (3 of 77 sessions, 24 h+): from FORCE_RENEW_AGE_S a due
+# renewal passes the ping anyway, on both "cache fresh" returns (the countdown and the transcript-gap fallback)
+FORCE_RENEW_AGE_S = _g['FORCE_RENEW_AGE_S']
+check('FORCE_RENEW_AGE_S is 6.5 days, between RENEW_AGE_S and TIMER_EXPIRY_S',
+      FORCE_RENEW_AGE_S == int(6.5 * DAY) and RENEW_AGE_S < FORCE_RENEW_AGE_S < _g['TIMER_EXPIRY_S'], FORCE_RENEW_AGE_S)
+r = aged_rig(FORCE_RENEW_AGE_S)
+r.status(cache_expires_at=T0 + 50 * 60)
+rc, out = r.gate(PING, T0)
+check('B: a timer at exactly 6.5 days on a cache-fresh countdown -> PASS with the renewal line, renew marker, force logged',
+      rc == 0 and not blocked(out) and renewal_of(out)[1] == TIMER_TEXT and body(r.state, RENEW) == f'{int(T0)}\n'
+      and last_fire(r).get('force_renew') is True, (out[:200], last_fire(r)))
+r = aged_rig(int(6.6 * DAY))
+transcript(r.tx, [(T0 - 7200, 0, 300_000, '1h'), (T0 - 5 * 60, 400_000, 2_000, '1h')])   # 5 min since the last request, no status line
+rc, out = r.gate(PING, T0)
+check('B: a 6.6-day-old timer, no status line, 5 min since the last request -> PASS with the renewal line (the gap fallback)',
+      rc == 0 and not blocked(out) and renewal_of(out)[1] == TIMER_TEXT, out[:200])
+r = aged_rig(int(6.6 * DAY))
+r.status(cache_expires_at=T0 + 50 * 60)
+_sp = os.path.join(r.state, f'keep-warm-{SID8}.json')
+_st = json.load(open(_sp)) if os.path.exists(_sp) else {}
+_st['last_pass'] = T0 - 20 * 60   # a pass 20 min ago: a renewal that failed on the last forced pass
+json.dump(_st, open(_sp, 'w'))
+rc, out = r.gate(PING, T0)
+check('B: a 6.6-day-old timer, cache fresh, last pass 20 min ago -> BLOCKED (force waits MIN_GAP_S after a pass), no force logged',
+      blocked(out) and body(r.state, RENEW) is None and 'force_renew' not in last_fire(r), (out[:200], last_fire(r)))
+r = aged_rig(int(6.2 * DAY))
+r.status(cache_expires_at=T0 + 50 * 60)
+rc, out = r.gate(PING, T0)
+check('B: a 6.2-day-old timer on a cache-fresh countdown -> still BLOCKED (the force waits for 6.5 days), no renew marker',
+      blocked(out) and body(r.state, RENEW) is None and 'force_renew' not in last_fire(r), out)
+r = aged_rig(6 * DAY + 60)
+r.touch(f'keep-warm-off-{SID8}')
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer under /keep-warm off -> block, no renew marker', blocked(out) and body(r.state, RENEW) is None, out)
+r = aged_rig(6 * DAY + 60)
+r.touch(f'session-standby-{SID8}', '1 x')
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer on /standby -> block, no renew marker', blocked(out) and body(r.state, RENEW) is None, out)
+r = aged_rig(6 * DAY + 60)
+r.touch(f'session-pause-{SID8}', '1')
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer under a pause with no keep-warm window -> block, no renew marker', blocked(out) and body(r.state, RENEW) is None, out)
+r = aged_rig(6 * DAY + 60)
+r.touch(f'session-pause-{SID8}', '1')
+r.touch(f'keep-warm-pause-{SID8}', str(int(T0 + 3600)))
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer inside a /pause keep-warm window -> the renewal line (a paused seat keeps its timer)',
+      renewal_of(out)[1] == TIMER_TEXT and body(r.state, RENEW) is not None, out[:200])
+r = aged_rig(6 * DAY + 60)
+r.touch(f'post-compact-pending-{SID}', 'compacted=x trigger=auto focus=no')   # only prepared: DEFERRED, the ping passes
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer with a post-compact marker the deferral rule passes -> PASS, no renewal (recovery_due\'s exclusion)',
+      rc == 0 and not blocked(out) and out == '' and body(r.state, RENEW) is None, out[:200])
+r = aged_rig(6 * DAY + 60)
+r.touch(f'post-compact-deferred-{SID}', 'x')
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer with a deferred post-compact marker -> no renewal', out == '' and body(r.state, RENEW) is None, out[:200])
+r = aged_rig(6 * DAY + 60)
+r.touch(f'restart-ready-{SID8}')
+os.utime(os.path.join(r.state, f'restart-ready-{SID8}'), (T0 - 600, T0 - 600))
+rc, out = r.gate(PING, T0)
+check('B: a 6-day-old timer with a fresh restart-ready file (/pause --restart deleted the timers) -> no renewal',
+      out == '' and body(r.state, RENEW) is None, out[:200])
+os.utime(os.path.join(r.state, f'restart-ready-{SID8}'), (T0 - 13 * 3600, T0 - 13 * 3600))
+r.forget_pass()
+rc, out = r.gate(PING, T0)
+check('B: ...the same file 13 hours old -> the renewal line', renewal_of(out)[1] == TIMER_TEXT, out[:200])
+r = aged_rig(6 * DAY + 60, body_kind='mtime')
+rc, out = r.gate(PING, T0)
+check('B: an empty marker (old hook, or a resume) with a 6-day mtime -> the renewal line, source mtime',
+      renewal_of(out)[1] == TIMER_TEXT and last_fire(r).get('renewal', {}).get('source') == 'mtime', last_fire(r))
+r = aged_rig(5 * DAY, body_kind='mtime')
+rc, out = r.gate(PING, T0)
+check('B: an empty marker with a 5-day mtime -> no renewal', out == '' and body(r.state, RENEW) is None, out[:200])
+r = aged_rig(6 * DAY + 60, body_kind='mtime')
+with open(os.path.join(r.state, ARMED), 'wb') as f:
+    f.write(b'\xff\xfe\n')
+os.utime(os.path.join(r.state, ARMED), (T0 - 6 * DAY - 60, T0 - 6 * DAY - 60))
+rc, out = r.gate(PING, T0)
+check('B: a non-UTF-8 marker body with a 6-day mtime -> the mtime decides (the renewal line), as the reminder reads it',
+      renewal_of(out)[1] == TIMER_TEXT and last_fire(r).get('renewal', {}).get('source') == 'mtime', last_fire(r))
+# THE RESUME (found in review): the job was created 6 days ago, a resume 1.5 days later dropped the marker and
+# step 3 re-created it empty; its mtime says 4.5 days, the copy the marker hook wrote says 6 -> the renewal fires
+r = aged_rig(4 * DAY + 12 * 3600, body_kind='mtime')
+r.touch(f'keep-warm-timer-created-{SID8}', f'{int(T0 - 6 * DAY - 60)}\n')
+rc, out = r.gate(PING, T0)
+check('B: THE RESUME: empty marker 4.5 days old, creation copy 6 days -> the renewal line, source sidecar',
+      renewal_of(out)[1] == TIMER_TEXT and last_fire(r).get('renewal', {}).get('source') == 'sidecar', (out[:120], last_fire(r)))
+r = aged_rig(3600, body_kind='mtime')
+r.touch(f'keep-warm-timer-created-{SID8}', f'{int(T0 - 60)}\n')                  # a copy later than the marker's mtime
+os.utime(os.path.join(r.state, ARMED), (T0 - 6 * DAY - 60, T0 - 6 * DAY - 60))
+rc, out = r.gate(PING, T0)
+check('B: a creation copy LATER than the marker\'s mtime is not trusted -> the mtime decides (6 days: the line, source mtime)',
+      renewal_of(out)[1] == TIMER_TEXT and last_fire(r).get('renewal', {}).get('source') == 'mtime', last_fire(r))
+r = aged_rig(0, body_kind=None)
+rc, out = r.gate(PING, T0)
+check('B: no armed marker (a timer of unknown age) -> PASS, no renewal, no timer age logged',
+      out == '' and body(r.state, RENEW) is None and 'timer_age_s' not in last_fire(r), (out, last_fire(r)))
+r = aged_rig(6 * DAY + 60)
+r.touch(ARMED, f'{int(T0 + DAY)}\n')                 # a future stamp (clock stepped back); its mtime decides
+os.utime(os.path.join(r.state, ARMED), (T0 - 3600, T0 - 3600))
+rc, out = r.gate(PING, T0)
+check('B: a recorded epoch a day in the future, mtime an hour -> the mtime decides, no renewal', out == '' and body(r.state, RENEW) is None, out[:200])
+r = aged_rig(6 * DAY + 60)
+r.touch(ARMED, f'{int(T0 + DAY)}\n')
+os.utime(os.path.join(r.state, ARMED), (T0 - 6 * DAY - 60, T0 - 6 * DAY - 60))
+rc, out = r.gate(PING, T0)
+check('B: a recorded epoch a day in the future, mtime 6 days -> the mtime decides, the renewal line (source mtime)',
+      renewal_of(out)[1] == TIMER_TEXT and last_fire(r).get('renewal', {}).get('source') == 'mtime', last_fire(r))
+
+# both due on one ping: the listener recovery goes first, the renewal waits, ONE JSON document
+r = refusal_rig()
+r.touch(ARMED, f'{int(T0 - 6 * DAY - 60)}\n')
+rc, out = r.gate(PING, T0)
+line = recovery_of(out) or ''
+check('B: dead listener AND a 6-day-old timer -> ONE document, the listener line only, recovery marker only, renewal deferred',
+      out.count('hookSpecificOutput') == 1 and 'mail-listen --poll 30' in line and 'CronCreate' not in line and rec_marker(r)
+      and body(r.state, RENEW) is None and 'deferred' in last_fire(r).get('renewal', {}), (out[:200], last_fire(r)))
+# an allow earned by one ping does not survive a later passing ping that did not earn it (the rule above, renew leg)
+r = aged_rig(6 * DAY + 60)
+r.gate(PING, T0)
+r.touch(ARMED, f'{int(T0)}\n')                        # the renewal landed: the marker hook re-stamped the epoch
+r.forget_pass()
+rc, out = r.gate(PING, T0 + 60)
+check('B: a later PASSING ping on the renewed timer -> no line, the earlier renew marker removed',
+      out == '' and r.turn_marker() and body(r.state, RENEW) is None, (out, body(r.state, RENEW)))
+# the old timer still fires until it expires: a fire right after a pass is a second timer, never a second pass
+r = due_rig()
+r.gate(PING, T0)
+rc, out = r.gate(PING, T0 + 90)
+check('B: a fire 90 s after a passed ping (the second timer) -> BLOCK, no turn marker', blocked(out) and 'second timer' in out
+      and not r.turn_marker(), out)
+st = json.load(open(os.path.join(r.state, f'keep-warm-{SID8}.json')))
+check('B: ...and it does not count toward the stop rule', st.get('pings_since_owner') == 1, st)
+r = due_rig()
+r.gate(PING, T0)
+transcript(r.tx, [(T0 + 5, 400_000, 2_000, '1h')])
+r.status(cache_expires_at=T0 + 11 * 60 + 15 * 60)
+rc, out = r.gate(PING, T0 + 11 * 60)
+check('B: a fire 11 min after a pass -> the duplicate block no longer applies (decided as any other ping)',
+      'second timer' not in out, out)
+# a SKILL.md the gate cannot read: never a guessed prompt
+_gd = tempfile.mkdtemp(prefix='kw-noskill-', dir=RUN_ROOT)
+os.makedirs(os.path.join(_gd, '.claude', 'hooks'))
+shutil.copy(GATE, os.path.join(_gd, '.claude', 'hooks', 'keep-warm-gate.py'))
+r = aged_rig(6 * DAY + 60)
+rc, out = r.gate(PING, T0, gate=os.path.join(_gd, '.claude', 'hooks', 'keep-warm-gate.py'))
+check('B: no keep-warm SKILL.md beside the gate -> PASS, no line, no renew marker, the error logged',
+      rc == 0 and out == '' and body(r.state, RENEW) is None and 'error' in last_fire(r).get('renewal', {}), (out, last_fire(r)))
+
+# B. the tool block on a renewal ping (real clock): exactly the timer's CronCreate, once
+now_real = int(time.time())
+r = aged_rig(6 * DAY + 60, at=now_real)
+r.status(cache_expires_at=now_real + 15 * 60)
+transcript(r.tx, [(now_real - 7200, 0, 300_000, '1h'), (now_real - 35 * 60, 400_000, 2_000, '1h')])
+rc, out = r.gate(PING, now_real)
+line, text = renewal_of(out)
+good = {'cron': TIMER_CRON, 'prompt': text or '', 'recurring': True}
+rc, out = deny_call(r, 'Bash', {'command': 'ls'})
+check('renewal ping: a Bash call -> still DENIED', text is not None and '"permissionDecision":"deny"' in out, (text is not None, out))
+rc, out = deny_call(r, 'Monitor', {'command': LISTEN})
+check('renewal ping: the mail-listener Monitor call (a recovery ping\'s call) -> DENIED', '"permissionDecision":"deny"' in out, out)
+for bad, label in ((dict(good, cron='*/5 * * * *'), 'another cron'),
+                   (dict(good, prompt=(text or '') + ' Also read mail.'), 'the prompt with words added'),
+                   (dict(good, prompt=(text or '').replace('Reply with exactly', 'Reply with')), 'the prompt one phrase short'),
+                   (dict(good, prompt='check the deploy'), 'an unrelated prompt'),
+                   (dict(good, recurring=False), 'a one-shot'),
+                   (dict(good, durable=True), 'a durable job'),
+                   (dict(good, extra='x'), 'an extra argument'),
+                   (dict(good, prompt='\x1c' + (text or '')), 'a leading U+001C (python whitespace the armed-marker hook does not strip)'),
+                   (dict(good, prompt=(text or '') + '\x85'), 'a trailing U+0085'),
+                   ({'cron': TIMER_CRON, 'recurring': True}, 'no prompt')):
+    rc, out = deny_call(r, 'CronCreate', bad)
+    check(f'renewal ping: CronCreate with {label} -> DENIED, marker kept', '"permissionDecision":"deny"' in out and body(r.state, RENEW) is not None, out)
+rc, out = deny_call(r, 'CronDelete', {'id': 'x'})
+check('renewal ping: CronDelete -> DENIED', '"permissionDecision":"deny"' in out, out)
+rc, out = deny_call(r, 'CronCreate', dict(good, prompt=(text or '') + '\n'))
+check('renewal ping: the exact timer CronCreate (a trailing newline aside) -> allowed, and it spends the marker',
+      rc == 0 and out == '' and body(r.state, RENEW) is None, (rc, out))
+check('renewal ping: the spent renew marker stays as keep-warm-renewed-<sid8>, stamped with the turn epoch',
+      body(r.state, f'keep-warm-renewed-{SID8}') == body(r.state, f'keep-warm-turn-{SID8}') is not None,
+      (body(r.state, f'keep-warm-renewed-{SID8}'), body(r.state, f'keep-warm-turn-{SID8}')))
+rc, out = deny_call(r, 'CronCreate', good)
+check('renewal ping: the same CronCreate a second time -> DENIED', '"permissionDecision":"deny"' in out, out)
+x = Rig()
+x.touch(f'keep-warm-turn-{SID8}', f'{now_real}\n')
+rc, out = deny_call(x, 'CronCreate', good)
+check('ordinary ping (no renew marker): the timer CronCreate -> DENIED (control)', '"permissionDecision":"deny"' in out, out)
+x.touch(RENEW, f'{now_real - 60}\n')
+rc, out = deny_call(x, 'CronCreate', good)
+check('renew marker from an EARLIER ping (epoch differs from the turn marker) -> DENIED', '"permissionDecision":"deny"' in out, out)
+x.touch(f'keep-warm-turn-{SID8}', f'{now_real - 2000}\n')
+x.touch(RENEW, f'{now_real - 2000}\n')
+rc, out = deny_call(x, 'CronCreate', good)
+check('turn and renew markers older than 30 minutes -> no deny at all (the stale-turn path), marker unspent',
+      rc == 0 and out == '' and body(x.state, RENEW) is not None, (rc, out))
+x = Rig()
+x.touch(f'keep-warm-turn-{SID8}', f'{now_real}\n')
+x.touch(f'keep-warm-recovery-{SID8}', f'{now_real}\n')
+rc, out = deny_call(x, 'CronCreate', good)
+check('a RECOVERY marker does not admit the timer CronCreate (each marker admits its own call only)',
+      '"permissionDecision":"deny"' in out, out)
+races = []
+for _ in range(10):
+    x = Rig()
+    x.touch(f'keep-warm-turn-{SID8}', f'{now_real}\n')
+    x.touch(RENEW, f'{now_real}\n')
+    env = {k: v for k, v in dict(os.environ, FF_STATE_DIR=x.state, CLAUDE_PROJECT_DIR=x.dir).items() if k != 'SKIP_KEEP_WARM'}
+    pl = json.dumps({'session_id': SID, 'tool_name': 'CronCreate', 'tool_input': good})
+    procs = [subprocess.Popen(['bash', DENY], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) for _ in range(2)]
+    for p in procs:
+        p.stdin.write(pl)
+        p.stdin.close()
+    outs = [p.stdout.read().strip() for p in procs]
+    for p in procs:
+        p.wait()
+    races.append(sum(1 for o in outs if o == ''))
+check('two racing timer CronCreate calls on one renew marker -> exactly one allowed, 10 of 10 rounds', races == [1] * 10, races)
+
+# 18. the old timer's deletion: when keep-warm renews itself, the next ping also deletes the old timer, so the
+#     session's screen gets about 3 extra lines instead of about 96.
+#     A: keep-warm-armed-marker.sh records the job id CronCreate returns (tool_response.id) and, on a renewal (a timer
+#        CronCreate on a live ping turn), moves the previous id into keep-warm-old-timer-<sid8>.
+#     B: the next passing ping names one CronDelete of that id; C: the tool block admits exactly that call, once.
+TIMER_ID = f'keep-warm-timer-id-{SID8}'
+OLD = f'keep-warm-old-timer-{SID8}'
+DELETE = f'keep-warm-delete-{SID8}'
+CREATED = f'keep-warm-timer-created-{SID8}'
+
+
+def cron_result(jid):
+    """The tool_response PostToolUse carries for a CronCreate: the tool's output object (the transcript's toolUseResult)."""
+    return {'id': jid, 'humanSchedule': TIMER_CRON, 'recurring': True, 'durable': False, 'nextFireAt': 1795000000000.5}
+
+
+def mark_hook_r(state, response, prompt=None, agent=False):
+    p = {'session_id': SID, **({'agent_id': 'a123'} if agent else {}), 'tool_name': 'CronCreate',
+         'tool_input': {'cron': TIMER_CRON, 'prompt': prompt or TIMER_TEXT or PING, 'recurring': True}, 'tool_response': response}
+    env = dict(os.environ, FF_STATE_DIR=state)
+    return subprocess.run(['bash', MARKHOOK], input=json.dumps(p), capture_output=True, text=True, env=env).returncode
+
+
+def ping_turn(r, at=None):
+    r.touch(f'keep-warm-turn-{SID8}', f'{int(at if at is not None else time.time())}\n')
+
+
+RENEWED = f'keep-warm-renewed-{SID8}'
+
+
+def renewal_turn(r, at=None):
+    """A ping turn whose renewal CronCreate the tool block admitted: the spent renew marker carries the turn epoch."""
+    e = int(at if at is not None else time.time())
+    ping_turn(r, e)
+    r.touch(RENEWED, f'{e}\n')
+
+
+r = Rig()
+rc = mark_hook_r(r.state, cron_result('911c57b1'))
+check('A: a timer CronCreate records the job id from tool_response.id', rc == 0 and body(r.state, TIMER_ID) == '911c57b1\n'
+      and body(r.state, OLD) is None, (rc, body(r.state, TIMER_ID), body(r.state, OLD)))
+r = Rig()
+mark_hook_r(r.state, 'Scheduled recurring job 4a921f3b (7,22,37,52 * * * *). Next run: Oct 29 4:24pm. Session-only.')
+check('A: a string tool_response carrying the success text -> the id read from it', body(r.state, TIMER_ID) == '4a921f3b\n',
+      body(r.state, TIMER_ID))
+# the renewal: a live ping-turn marker, the previous id and creation epoch on disk
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+r.touch(CREATED, f'{int(time.time()) - 6 * DAY}\n')
+_pc = int(time.time()) - 6 * DAY
+renewal_turn(r)
+mark_hook_r(r.state, cron_result('4a921f3b'))
+check('A: a renewal (timer CronCreate on a live ping turn) moves the previous id and its creation epoch to the old-timer record',
+      body(r.state, OLD) == f'911c57b1 {_pc}\n' and body(r.state, TIMER_ID) == '4a921f3b\n', (body(r.state, OLD), body(r.state, TIMER_ID)))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+renewal_turn(r)
+mark_hook_r(r.state, cron_result('4a921f3b'))
+check('A: a renewal with no creation epoch on disk -> the old-timer record carries the id alone', body(r.state, OLD) == '911c57b1 \n',
+      body(r.state, OLD))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+ping_turn(r)
+mark_hook_r(r.state, cron_result('4a921f3b'))
+check('A: a live ping turn with no admitted renewal (no keep-warm-renewed marker) -> not a renewal, nothing moved',
+      body(r.state, OLD) is None and body(r.state, TIMER_ID) == '4a921f3b\n', body(r.state, OLD))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+ping_turn(r)
+r.touch(RENEWED, f'{int(time.time()) - 900}\n')
+mark_hook_r(r.state, cron_result('4a921f3b'))
+check('A: a keep-warm-renewed marker from an EARLIER ping (epoch differs from the turn marker) -> not a renewal, and consumed',
+      body(r.state, OLD) is None and body(r.state, RENEWED) is None, (body(r.state, OLD), body(r.state, RENEWED)))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+renewal_turn(r)
+mark_hook_r(r.state, cron_result('4a921f3b'))
+check('A: the renewal\'s CronCreate consumes the keep-warm-renewed marker', body(r.state, RENEWED) is None, body(r.state, RENEWED))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+renewal_turn(r)
+mark_hook_r(r.state, cron_result('4a921f3b'), agent=True)
+check('A: a sub-agent\'s timer CronCreate on a renewal turn -> not the renewal, nothing moved, the proof left for the main call',
+      body(r.state, OLD) is None and body(r.state, RENEWED) is not None, (body(r.state, OLD), body(r.state, RENEWED)))
+r = Rig()
+r.touch(TIMER_ID, '4a921f3b\n')
+r.touch(OLD, '911c57b1 1795000000\n')
+ping_turn(r)
+mark_hook_r(r.state, cron_result('cccccccc'), agent=True)
+check('A: a sub-agent\'s timer CronCreate -> the main timer\'s id and a pending old-timer record are left as they are',
+      body(r.state, TIMER_ID) == '4a921f3b\n' and body(r.state, OLD) == '911c57b1 1795000000\n',
+      (body(r.state, TIMER_ID), body(r.state, OLD)))
+r = Rig()
+r.touch(TIMER_ID, '4a921f3b\n')
+r.touch(OLD, '911c57b1 1795000000\n')
+renewal_turn(r)
+mark_hook_r(r.state, {}, agent=True)
+check('A: a sub-agent\'s timer CronCreate with no readable id on a renewal turn -> the main id, the old-timer record and the proof all kept',
+      body(r.state, TIMER_ID) == '4a921f3b\n' and body(r.state, OLD) == '911c57b1 1795000000\n' and body(r.state, RENEWED) is not None,
+      (body(r.state, TIMER_ID), body(r.state, OLD), body(r.state, RENEWED)))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+renewal_turn(r)
+mark_hook_r(r.state, cron_result('911c57b1'))
+check('A: a renewal that returned the same id -> no old-timer record', body(r.state, OLD) is None, body(r.state, OLD))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+r.touch(OLD, '0a0a0a0a 1795000000\n')
+mark_hook_r(r.state, cron_result('4a921f3b'))
+check('A: a timer armed outside a ping (/keep-warm on) -> a left-over old-timer record is removed, the id recorded',
+      body(r.state, OLD) is None and body(r.state, TIMER_ID) == '4a921f3b\n', (body(r.state, OLD), body(r.state, TIMER_ID)))
+for resp, label in (('Error: cron expression invalid', 'a failed call (an error string)'),
+                    ({'id': 'XYZ'}, 'an id that is not 8 hex'), ({}, 'no id at all'), (None, 'no tool_response'),
+                    ('Scheduled recurring job 4a921f3bc (7,22,37,52 * * * *).', 'a 9-hex id in the success text')):
+    r = Rig()
+    r.touch(TIMER_ID, '911c57b1\n')
+    r.touch(OLD, '0a0a0a0a 1795000000\n')
+    renewal_turn(r)
+    mark_hook_r(r.state, resp)
+    check(f'A: {label} on a ping turn -> no id recorded, the stale id removed, nothing moved, the old record kept',
+          body(r.state, TIMER_ID) is None and body(r.state, OLD) == '0a0a0a0a 1795000000\n', (body(r.state, TIMER_ID), body(r.state, OLD)))
+
+_nojq = tempfile.mkdtemp(prefix='kw-nojq-')
+for _t in ('bash', 'cat', 'grep', 'sed', 'head', 'tr', 'cut', 'git', 'mkdir', 'date', 'awk', 'mv', 'rm', 'touch'):
+    _src = next((os.path.join(d, _t) for d in ('/bin', '/usr/bin') if os.access(os.path.join(d, _t), os.X_OK)), None)
+    if _src:
+        os.symlink(_src, os.path.join(_nojq, _t))
+r = Rig()
+r.touch(TIMER_ID, '911c57b1\n')
+renewal_turn(r)
+_p = {'session_id': SID, 'tool_name': 'CronCreate', 'tool_input': {'cron': TIMER_CRON, 'prompt': TIMER_TEXT or PING, 'recurring': True},
+      'tool_response': cron_result('4a921f3b')}
+_x = subprocess.run([os.path.join(_nojq, 'bash'), MARKHOOK], input=json.dumps(_p), capture_output=True, text=True,
+                    env=dict(os.environ, FF_STATE_DIR=r.state, PATH=_nojq))
+check('A: no jq on PATH -> the armed marker written, no id recorded, nothing moved (one parser reads the id)',
+      _x.returncode == 0 and body(r.state, ARMED) is not None and body(r.state, TIMER_ID) is None and body(r.state, OLD) is None,
+      (_x.returncode, body(r.state, ARMED), body(r.state, TIMER_ID)))
+
+
+# B. the gate's deletion line
+def old_rig(old_body='aaaaaaaa {c}', created_age=int(6.2 * DAY), cur='bbbbbbbb', timer_age_s=3600, at=T0):
+    r = aged_rig(timer_age_s, at=at)
+    if cur is not None:
+        r.touch(TIMER_ID, f'{cur}\n')
+    if old_body is not None:
+        r.touch(OLD, old_body.format(c=int(at - created_age)) + '\n')
+        # written an hour before the ping, on the rig's clock: left at the real clock, a record with no readable creation
+        # epoch reads 47 days old at T0 and is dropped as expired, so a shape arm would pass for the wrong reason
+        os.utime(os.path.join(r.state, OLD), (at - 3600, at - 3600))
+    return r
+
+
+def deletion_of(out):
+    line = recovery_of(out) or ''
+    m = re.search(r'CronDelete with id "([0-9a-f]{8})"', line)
+    return line, (m.group(1) if m else None)
+
+
+r = old_rig()
+rc, out = r.gate(PING, T0)
+line, oid = deletion_of(out)
+check('B: the first passing ping after a renewal -> PASS with ONE [keep-warm] RECOVERY line naming CronDelete of the old id',
+      rc == 0 and not blocked(out) and out.count('hookSpecificOutput') == 1 and line.startswith('[keep-warm] RECOVERY')
+      and oid == 'aaaaaaaa' and 'CronCreate' not in line and 'exactly one tool call: CronDelete with id "aaaaaaaa".' in line, out[:300])
+check('B: deletion ping -> delete marker carries the turn epoch and the id; no renew or recovery marker; record kept until admitted',
+      body(r.state, DELETE) == f'{int(T0)} aaaaaaaa\n' and body(r.state, f'keep-warm-turn-{SID8}') == f'{int(T0)}\n'
+      and body(r.state, RENEW) is None and not rec_marker(r) and body(r.state, OLD) is not None, (body(r.state, DELETE), body(r.state, OLD)))
+check('B: the fire line logs the old timer\'s id', last_fire(r).get('old_timer') == {'id': 'aaaaaaaa'}, last_fire(r))
+r.gate('back now', T0 + 60)
+check('B: the owner speaking clears the delete marker, and keeps the old-timer record (the next pass retries)',
+      body(r.state, DELETE) is None and body(r.state, OLD) is not None)
+r = old_rig()
+r.status(cache_expires_at=T0 + 50 * 60)
+rc, out = r.gate(PING, T0)
+check('B: an old-timer record on a BLOCKED ping (cache fresh) -> block, no line, no delete marker',
+      blocked(out) and recovery_of(out) is None and body(r.state, DELETE) is None and body(r.state, OLD) is not None, out)
+r = old_rig()
+r.touch(f'keep-warm-off-{SID8}')
+rc, out = r.gate(PING, T0)
+check('B: an old-timer record under /keep-warm off -> block, no delete marker', blocked(out) and body(r.state, DELETE) is None, out)
+r = old_rig()
+r.touch(f'post-compact-deferred-{SID}', 'x')
+rc, out = r.gate(PING, T0)
+check('B: an old-timer record with a deferred post-compact marker -> PASS, no line (renewal_due\'s exclusions), record kept',
+      rc == 0 and out == '' and body(r.state, DELETE) is None and body(r.state, OLD) is not None, out[:200])
+r = old_rig()
+r.touch(f'restart-ready-{SID8}')
+os.utime(os.path.join(r.state, f'restart-ready-{SID8}'), (T0 - 600, T0 - 600))
+rc, out = r.gate(PING, T0)
+check('B: an old-timer record with a fresh restart-ready file -> no line', out == '' and body(r.state, DELETE) is None, out[:200])
+r = old_rig(cur='aaaaaaaa')
+rc, out = r.gate(PING, T0)
+check('B: an old-timer record naming the timer now armed -> PASS, no line, the record dropped and logged',
+      out == '' and body(r.state, OLD) is None and 'dropped' in last_fire(r).get('old_timer', {}), (out[:200], last_fire(r)))
+r = old_rig(created_age=7 * DAY + 60)
+rc, out = r.gate(PING, T0)
+check('B: an old timer created over 7 days ago (expired on its own) -> no line, the record dropped',
+      out == '' and body(r.state, OLD) is None and last_fire(r).get('old_timer', {}).get('dropped') == 'expired on its own', last_fire(r))
+r = old_rig(old_body='aaaaaaaa')
+os.utime(os.path.join(r.state, OLD), (T0 - 25 * 3600, T0 - 25 * 3600))
+rc, out = r.gate(PING, T0)
+check('B: no creation epoch, record written 25 h ago (the job died within a day of its renewal) -> dropped, no line',
+      out == '' and body(r.state, OLD) is None, out[:200])
+r = old_rig(old_body='aaaaaaaa')
+os.utime(os.path.join(r.state, OLD), (T0 - 3600, T0 - 3600))
+rc, out = r.gate(PING, T0)
+check('B: no creation epoch, record written an hour ago -> the deletion line', deletion_of(out)[1] == 'aaaaaaaa', out[:200])
+r = old_rig(old_body='aaaaaaaa {c}'.replace('{c}', str(int(T0 + DAY))))
+os.utime(os.path.join(r.state, OLD), (T0 - 25 * 3600, T0 - 25 * 3600))
+rc, out = r.gate(PING, T0)
+check('B: a creation epoch in the future is not trusted -> the record\'s age decides (25 h: dropped)',
+      out == '' and body(r.state, OLD) is None, out[:200])
+for bad in ('AAAAAAAA {c}', 'aaaa {c}', '"; rm -rf / {c}', ''):
+    r = old_rig(old_body=bad)
+    rc, out = r.gate(PING, T0)
+    check(f'B: an old-timer record {bad[:12]!r} (not an 8-hex id) -> no line, the record dropped',
+          out == '' and body(r.state, OLD) is None and body(r.state, DELETE) is None, (out[:200], body(r.state, OLD)))
+r = old_rig(cur=None)
+rc, out = r.gate(PING, T0)
+check('B: no current timer id on disk (an old hook armed it) -> the deletion line still names the recorded old id',
+      deletion_of(out)[1] == 'aaaaaaaa', out[:200])
+r = old_rig(old_body=None)
+rc, out = r.gate(PING, T0)
+check('B: no old-timer record -> PASS, no line, no delete marker (control)', rc == 0 and out == '' and body(r.state, DELETE) is None, out)
+# ordering on one ping: listener recovery, then renewal, then deletion; one document, the rest deferred
+r = old_rig(timer_age_s=6 * DAY + 60, created_age=int(6.5 * DAY))
+rc, out = r.gate(PING, T0)
+check('B: renewal AND deletion due on one ping -> ONE document, the renewal line only, deletion deferred, record kept',
+      out.count('hookSpecificOutput') == 1 and renewal_of(out)[1] == TIMER_TEXT and deletion_of(out)[1] is None
+      and body(r.state, RENEW) is not None and body(r.state, DELETE) is None and body(r.state, OLD) is not None
+      and last_fire(r).get('old_timer', {}).get('deferred', '').startswith('the renewal '), (out[:200], last_fire(r)))
+r = refusal_rig()
+r.touch(ARMED, f'{int(T0 - 3600)}\n')
+r.touch(TIMER_ID, 'bbbbbbbb\n')
+r.touch(OLD, f'aaaaaaaa {int(T0 - 6.2 * DAY)}\n')
+rc, out = r.gate(PING, T0)
+line = recovery_of(out) or ''
+check('B: dead listener AND an old timer -> ONE document, the listener line only, recovery marker only, deletion deferred',
+      out.count('hookSpecificOutput') == 1 and 'mail-listen --poll 30' in line and 'CronDelete with id' not in line
+      and rec_marker(r) and body(r.state, DELETE) is None
+      and last_fire(r).get('old_timer', {}).get('deferred', '').startswith('the mail-listener recovery '), (out[:200], last_fire(r)))
+# a delete marker earned by one ping does not survive a later passing ping that did not earn it
+r = old_rig()
+r.gate(PING, T0)
+os.remove(os.path.join(r.state, OLD))
+r.forget_pass()
+rc, out = r.gate(PING, T0 + 60)
+check('B: a later PASSING ping with no old-timer record -> no line, the earlier delete marker removed',
+      out == '' and r.turn_marker() and body(r.state, DELETE) is None, (out, body(r.state, DELETE)))
+r = aged_rig(6 * DAY + 60)
+_rl = renewal_of(r.gate(PING, T0)[1])[0]
+check('B: the renewal line points at the next ping\'s deletion instead of leaving the old timer to expire',
+      'the next passing ping names the one CronDelete of the old timer' in _rl and 'expires on its own' not in _rl, _rl[:400])
+
+# C. the tool block on a deletion ping (real clock): exactly that CronDelete, once
+now_real = int(time.time())
+r = old_rig(at=now_real)
+r.status(cache_expires_at=now_real + 15 * 60)
+transcript(r.tx, [(now_real - 7200, 0, 300_000, '1h'), (now_real - 35 * 60, 400_000, 2_000, '1h')])
+rc, out = r.gate(PING, now_real)
+_, oid = deletion_of(out)
+rc, out = deny_call(r, 'Bash', {'command': 'ls'})
+check('deletion ping: a Bash call -> still DENIED', oid == 'aaaaaaaa' and '"permissionDecision":"deny"' in out, (oid, out))
+for tool, tin, label in (('CronDelete', {'id': 'bbbbbbbb'}, 'the CURRENT timer\'s id'),
+                         ('CronDelete', {'id': 'cccccccc'}, 'another id'),
+                         ('CronDelete', {'id': 'aaaaaaaa', 'extra': 'x'}, 'the right id plus an extra argument'),
+                         ('CronDelete', {'id': 'AAAAAAAA'}, 'the id in another case'),
+                         ('CronDelete', {}, 'no id'),
+                         ('CronList', {}, 'a CronList'),
+                         ('CronCreate', {'cron': TIMER_CRON, 'prompt': TIMER_TEXT or '', 'recurring': True}, 'the timer CronCreate')):
+    rc, out = deny_call(r, tool, tin)
+    check(f'deletion ping: {label} -> DENIED, marker kept', '"permissionDecision":"deny"' in out and body(r.state, DELETE) is not None, out)
+rc, out = deny_call(r, 'CronDelete', {'id': 'aaaaaaaa'})
+check('deletion ping: CronDelete of exactly the old id -> allowed; it spends the marker and removes the old-timer record',
+      rc == 0 and out == '' and body(r.state, DELETE) is None and body(r.state, OLD) is None, (rc, out, body(r.state, OLD)))
+rc, out = deny_call(r, 'CronDelete', {'id': 'aaaaaaaa'})
+check('deletion ping: the same CronDelete a second time -> DENIED', '"permissionDecision":"deny"' in out, out)
+r.forget_pass()
+rc, out = r.gate(PING, now_real + 60)
+check('deletion ping: once the delete was admitted, the next passing ping prints no line (the record is gone)',
+      rc == 0 and out == '' and body(r.state, DELETE) is None, out[:200])
+x = Rig()
+x.touch(f'keep-warm-turn-{SID8}', f'{now_real}\n')
+rc, out = deny_call(x, 'CronDelete', {'id': 'aaaaaaaa'})
+check('ordinary ping (no delete marker): a CronDelete -> DENIED (control)', '"permissionDecision":"deny"' in out, out)
+# each call names exactly the id the marker carries, so only the marker's own shape can deny it
+for dbody, cid, label in ((f'{now_real - 60} aaaaaaaa', 'aaaaaaaa', 'from an EARLIER ping (epoch differs from the turn marker)'),
+                          (f'{now_real}', '', 'with no id (the call: an empty id)'),
+                          (f'{now_real} aaaaaaaa x', 'aaaaaaaa', 'with a third field'),
+                          (f'{now_real} aaaa', 'aaaa', 'with a short id (the call: that short id)'),
+                          (f'{now_real} AAAAAAAA', 'AAAAAAAA', 'with an upper-case id (the call: that id)'),
+                          ('0800 aaaaaaaa', 'aaaaaaaa', 'with a zero-led epoch')):
+    x.touch(DELETE, dbody + '\n')
+    rc, out = deny_call(x, 'CronDelete', {'id': cid})
+    check(f'delete marker {label} -> DENIED', '"permissionDecision":"deny"' in out, out)
+x = Rig()
+x.touch(f'keep-warm-turn-{SID8}', f'{now_real - 2000}\n')
+x.touch(DELETE, f'{now_real - 2000} aaaaaaaa\n')
+rc, out = deny_call(x, 'CronDelete', {'id': 'aaaaaaaa'})
+check('turn and delete markers older than 30 minutes -> no deny at all (the stale-turn path), marker unspent',
+      rc == 0 and out == '' and body(x.state, DELETE) is not None, (rc, out))
+x = Rig()
+x.touch(f'keep-warm-turn-{SID8}', f'{now_real}\n')
+x.touch(f'keep-warm-recovery-{SID8}', f'{now_real}\n')
+x.touch(RENEW, f'{now_real}\n')
+rc, out = deny_call(x, 'CronDelete', {'id': 'aaaaaaaa'})
+check('a RECOVERY or RENEW marker does not admit a CronDelete (each marker admits its own call only)',
+      '"permissionDecision":"deny"' in out, out)
+races = []
+for _ in range(10):
+    x = Rig()
+    x.touch(f'keep-warm-turn-{SID8}', f'{now_real}\n')
+    x.touch(DELETE, f'{now_real} aaaaaaaa\n')
+    env = {k: v for k, v in dict(os.environ, FF_STATE_DIR=x.state, CLAUDE_PROJECT_DIR=x.dir).items() if k != 'SKIP_KEEP_WARM'}
+    pl = json.dumps({'session_id': SID, 'tool_name': 'CronDelete', 'tool_input': {'id': 'aaaaaaaa'}})
+    procs = [subprocess.Popen(['bash', DENY], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) for _ in range(2)]
+    for p in procs:
+        p.stdin.write(pl)
+        p.stdin.close()
+    outs = [p.stdout.read().strip() for p in procs]
+    for p in procs:
+        p.wait()
+    races.append(sum(1 for o in outs if o == ''))
+check('two racing CronDelete calls on one delete marker -> exactly one allowed, 10 of 10 rounds', races == [1] * 10, races)
+
+now_real = int(time.time())
+r = aged_rig(6 * DAY + 60, at=now_real)
+r.touch(TIMER_ID, '911c57b1\n')
+r.status(cache_expires_at=now_real + 15 * 60)
+transcript(r.tx, [(now_real - 7200, 0, 300_000, '1h'), (now_real - 35 * 60, 400_000, 2_000, '1h')])
+_, text = renewal_of(r.gate(PING, now_real)[1])
+rc1, out1 = deny_call(r, 'CronCreate', {'cron': TIMER_CRON, 'prompt': text or '', 'recurring': True})
+mark_hook_r(r.state, cron_result('4a921f3b'), prompt=text)
+r.forget_pass()
+_, oid = deletion_of(r.gate(PING, now_real + 60)[1])
+rc2, out2 = deny_call(r, 'CronDelete', {'id': '911c57b1'})
+check('end to end: admitted renewal -> marker hook moves 911c57b1 -> next ping names its CronDelete -> the tool block admits it',
+      text is not None and out1 == '' and oid == '911c57b1' and rc2 == 0 and out2 == '' and body(r.state, OLD) is None
+      and body(r.state, TIMER_ID) == '4a921f3b\n', (text is not None, out1, oid, out2, body(r.state, OLD)))
 
 # the house style for every block reason: subject, then detail; no parentheses, no semicolons
 odd = sorted({x for x in BLOCK_REASONS if '(' in x or ';' in x})

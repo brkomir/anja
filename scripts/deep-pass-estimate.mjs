@@ -21,11 +21,12 @@
 //            parameters. Each ~9 MB slice is read as a digest (scripts/deep-pass-digest.py). `/wrap --light` (raw 10 MB)
 //            and `/wrap --full` (raw 2 MB) are opt-ins whose slice counts and waves are still printed so the operator
 //            can price them.
-//   model  — Opus is the default and Sonnet the alternative, and the choice between them is a preference (settled on
+//   model  — Sonnet is the default, on a one-month trial (`/wrap --opus` for Opus); before it Opus was the default and
+//            Sonnet the alternative, and the choice between them is a preference (settled on
 //            a fair test at high effort: 4 slices of one session, Opus clearly ahead on 1 and somewhat on 1, level on
 //            2, Sonnet finding things Opus missed on every slice, Sonnet slightly cheaper in tokens; scored unblinded by
 //            an Opus-family reader). So this prints both models' measured per-slice token ranges and the limit shares,
-//            names Opus as the default, and says "none until the reset" when the share is at the guard's line.
+//            names Sonnet as the default, and says "none until the reset" when the share is at the guard's line.
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -41,6 +42,7 @@ const FIRE_BYTES = 3_000_000, FIRE_COMMITS = 20;
 // Per-slice agent tokens as MEASURED in the registry (ranges, never a point): an Opus run (6 slices, 2026-10-28) and the
 // Sonnet runs of 2026-10-27 (26 slices, median ~100k) and 2026-10-28 (3 slices of 36-50k); an earlier run had 33-43k slices, so the low end is selective, not the measured range. Flat in slice size per full-text-preamble.md § Four spans (moved from the Light mode line 2026-10-29).
 const TOKENS = { opus: [63_413, 96_655], sonnet: [36_164, 145_063] };
+const DEFAULT_MODEL = "sonnet"; // the slice default (on trial; `/wrap --opus` switches) — one home for advise() and the advice line
 
 // The deep pass cuts slices by a GREEDY fill of whole stripped lines under the cap (registry: "greedy fill to the
 // 2,000,000 B cap"), never mid-record, so it can need more slices than ceil(bytes / cap): count them the same way.
@@ -56,7 +58,7 @@ export function advise({ compactions, bytes, commits, scanSizes, fiveHourPct, th
   const depth = !fire ? "inline" : "digest"; // the digest is the default; --light and --full are opt-ins
   const headroom = fiveHourPct == null || threshold == null ? null : threshold - fiveHourPct;
   const limitTight = headroom != null && headroom <= 0;
-  const model = !fire ? "n/a" : limitTight ? "none until the reset" : "opus";
+  const model = !fire ? "n/a" : limitTight ? "none until the reset" : DEFAULT_MODEL;
   return { fire, nFull, nLight, nDigest, wavesFull: waves(nFull), wavesLight: waves(nLight), wavesDigest: waves(nDigest), depth, model, headroom };
 }
 function readThreshold() {
@@ -102,7 +104,7 @@ function run(sid, asJson, coveredPath) {
   console.log(`  full pass (--full): ${a.nFull} slice(s) of <= 2 MB in ${a.wavesFull} wave(s) under the clamp of ${CLAMP}; slice tokens opus ${tok("opus", a.nFull)} / sonnet ${tok("sonnet", a.nFull)} (registry ranges, orchestrator excluded, so not the whole-run price the light mode is judged on)`);
   console.log(`  light pass (--light): ${a.nLight} slice(s) of <= 10 MB in ${a.wavesLight} wave(s); slice tokens opus ${tok("opus", a.nLight)} / sonnet ${tok("sonnet", a.nLight)} — a helper takes in about 0.1 MB at either slice size, so a slice is sampled and a 10 MB one more thinly`);
   console.log(fresh ? `  limit: five-hour ${sl.five_hour_pct}% (resets ${new Date(sl.five_hour_resets_at * 1000).toISOString().slice(11, 16)}Z), seven-day ${sl.seven_day_pct}%, Fable week ${sl.fable_week_pct}%; dispatch guard denies above ${threshold}% — headroom ${a.headroom} points` : `  limit: statusline reading stale or missing — the wave budget will read it at dispatch; guard threshold ${threshold}%`);
-  console.log(`  advice: ${a.fire ? `${a.model.startsWith("none") ? `no deep pass until the five-hour reset (then ${a.depth.toUpperCase()} on OPUS)` : `${a.depth.toUpperCase()} pass on ${a.model.toUpperCase()}`}` : "no deep pass — the inline 1b scan suffices"}${a.fire ? ` (the default; /wrap --light would take ${a.nLight} slice(s), /wrap --full ${a.nFull} in ${a.wavesFull} wave(s) — state the coverage trade)` : ""}${a.fire && a.model === "opus" ? "; or Sonnet with /wrap --sonnet — the choice between the two is a preference (a fair paired read: 4 fair-effort slices of one session, scored unblinded by an Opus-family reader: Opus found more on 2, level on 2, Sonnet found things Opus missed on every slice and used slightly fewer tokens; a 2026-09-29 reading had Opus slices at about twice Sonnet's tokens, but over a different window with Sonnet at a lower effort, so it is not a like-for-like cost reading)" : ""}${a.fire && a.model.startsWith("none") ? " — the five-hour share is at or above the guard's line; the wrap would run only the inline scan until the reset" : ""}`);
+  console.log(`  advice: ${a.fire ? `${a.model.startsWith("none") ? `no deep pass until the five-hour reset (then ${a.depth.toUpperCase()} on ${DEFAULT_MODEL.toUpperCase()})` : `${a.depth.toUpperCase()} pass on ${a.model.toUpperCase()}`}` : "no deep pass — the inline 1b scan suffices"}${a.fire ? ` (the default; /wrap --light would take ${a.nLight} slice(s), /wrap --full ${a.nFull} in ${a.wavesFull} wave(s) — state the coverage trade)` : ""}${a.fire && a.model === DEFAULT_MODEL ? "; or Opus with /wrap --opus — Sonnet is the default, on a one-month trial; the choice between the two is a preference (a fair paired read: 4 fair-effort slices of one session, scored unblinded by an Opus-family reader: Opus found more on 2, level on 2, Sonnet found things Opus missed on every slice and used slightly fewer tokens; a 2026-09-29 reading had Opus slices at about twice Sonnet's tokens, but over a different window with Sonnet at a lower effort, so it is not a like-for-like cost reading)" : ""}${a.fire && a.model.startsWith("none") ? " — the five-hour share is at or above the guard's line; the wrap would run only the inline scan until the reset" : ""}`);
 }
 function selfTest() {
   const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) { console.error(`FAIL ${m}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`); process.exit(1); } };
@@ -114,11 +116,11 @@ function selfTest() {
   eq(advise({ compactions: 1, bytes: 2e6, commits: 5, scanSizes: mb(20), fiveHourPct: 10, threshold: 90 }).fire, false, "below both bounds => no fire");
   eq(advise({ compactions: 1, bytes: 2e6, commits: 21, scanSizes: mb(20), fiveHourPct: 10, threshold: 90 }).fire, true, "commits alone fire");
   const full = advise({ compactions: 2, bytes: 20e6, commits: 5, scanSizes: mb(200), fiveHourPct: 40, threshold: 90 });
-  eq([full.depth, full.model, full.nFull, full.wavesFull, full.nDigest], ["digest", "opus", 10, 1, 3], "the digest is the default even when the full pass fits one wave");
+  eq([full.depth, full.model, full.nFull, full.wavesFull, full.nDigest], ["digest", "sonnet", 10, 1, 3], "the digest is the default even when the full pass fits one wave");
   const light = advise({ compactions: 2, bytes: 50e6, commits: 5, scanSizes: mb(500), fiveHourPct: 40, threshold: 90 });
   eq([light.depth, light.nFull, light.nLight, light.wavesFull, light.nDigest], ["digest", 25, 5, 3, 6], "the digest over the clamp too, with the full and light counts still printed");
   eq(advise({ compactions: 2, bytes: 50e6, commits: 5, scanSizes: mb(500), fiveHourPct: 91, threshold: 90 }).model, "none until the reset", "limit at the line");
-  eq(advise({ compactions: 2, bytes: 50e6, commits: 5, scanSizes: mb(500), fiveHourPct: null, threshold: 90 }).model, "opus", "no reading => opus, headroom null");
+  eq(advise({ compactions: 2, bytes: 50e6, commits: 5, scanSizes: mb(500), fiveHourPct: null, threshold: 90 }).model, "sonnet", "no reading => sonnet, headroom null");
   console.log("deep-pass-estimate self-test: 14 assertions OK");
 }
 const argv = process.argv.slice(2);

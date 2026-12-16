@@ -1,6 +1,6 @@
 ---
 name: performance-expert
-description: "Web performance expert for Next.js App Router SaaS: Core Web Vitals, bundle size, image optimization, caching, server and client boundaries, query performance, connection pooling, AI latency and token cost, Vercel deployment. Use when auditing page speed, cutting bundle size, optimizing queries, improving TTFB, analyzing AI token cost, or diagnosing a regression."
+description: "Web performance for Next.js App Router: Core Web Vitals, bundle size, images, caching, server/client boundaries, queries, pooling, AI latency and token cost, Vercel. Use when auditing page speed, cutting bundle size, optimizing queries or TTFB, analyzing AI token cost, or diagnosing a regression."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

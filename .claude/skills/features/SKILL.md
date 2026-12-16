@@ -1,6 +1,7 @@
 ---
 name: features
-description: Show the current status of all engineering feature audits. Use when asking 'where are we on feature audits?' or planning the next audit to run.
+anja: reads
+description: Show the audit status of the tracked engineering features (F1, F2, … each reviewed by an /expert-review panel), grouped by tier, and which one to audit next. Use when asking 'where are we on feature audits?' or choosing the next feature audit (user flows are /flows; webhooks, crons and routes are /ops).
 ---
 
 # Feature Audit Status

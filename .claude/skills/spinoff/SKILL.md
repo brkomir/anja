@@ -1,6 +1,7 @@
 ---
 name: spinoff
-description: Hand substantial unexpected work to a FRESH session without losing what this session already learned. Writes a self-contained brief to plans/, files its durable row, and hands the owner a one-line paste that makes the new session pick it up and run. Use when work surfaces mid-session that is real, is bigger than the current thread, and would either derail this session or be lost. The brief itself declares whether the new session reports back to the parent and at which checkpoints — decided from the nature of the work, not from a flag.
+anja: writes
+description: Hand substantial unexpected work to a FRESH session without losing what this session already learned. Writes a self-contained brief to plans/, files a todo.txt row pointing at it, and hands the owner a one-line paste that makes the new session pick it up and run. Use when work surfaces mid-session that is real, bigger than a note, and would derail the work the owner is waiting on if done here; work that fits this session is done here instead. The brief itself declares whether the new session reports back to this one and at which checkpoints, decided from the nature of the work, not from a flag. Owner-invoked.
 ---
 
 # Spinoff — hand real work to a fresh session, with its context intact

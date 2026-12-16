@@ -1,5 +1,6 @@
 ---
 name: whoami
+anja: reads
 description: Print the current session's FULL session id (plus the 8-hex short prefix, transcript path, and lifecycle). Use when the full UUID is needed — e.g. cross-referencing harness/session tooling that keys on the full id — since /peers and the mail plane deliberately show only 8-hex prefixes.
 ---
 

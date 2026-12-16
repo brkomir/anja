@@ -5,7 +5,7 @@
 // Detectors (per skill):
 // - EMPTY_DESCRIPTION   — description shorter than 20 chars
 // - MISSING_TRIGGER     — description doesn't include "Use when…" / "Use this when…" framing
-// - AGENT_DESCRIPTION_LONG — an expert's .claude/agents/<name>.md description, as the harness reads it, over 500 B (2026-11-02)
+// - AGENT_DESCRIPTION_LONG — an expert's .claude/agents/<name>.md description, as the harness reads it, over 300 B (2026-11-02 at 500 B; 300 B since 2026-12-06)
 // - BLOATED_SKILL       — SKILL.md > 800 lines (unconditional), OR > 600 with no references/
 // - SPEC_OVER_READ_BAND — SKILL.md bytes over the read guard's ARM-A band (the byte axis, 2026-09-13)
 // - ORPHAN_REFERENCE    — SKILL.md links to a `.claude/skills/X/` that doesn't exist, OR a
@@ -195,15 +195,16 @@ function missingTrigger(description, fm) {
 // frontmatter description into its .claude/agents/<name>.md, and that text is the expert's entry in
 // the helper-agent list the harness re-sends at every restart. A shrink of the restart overhead cut
 // the 58 from 26,624 B to about 19,000 B: before it 17 of 58 were over 500 B (largest 1,549), after it
-// none (174-472 B). A warning, not a cap: the convention sets no byte cap and its trial cuts
-// below ~300 B lost triggers, so the line sits above every description as cut and catches only a
-// return to the old style. Bytes, not characters (the listing is paid in bytes). A command's
+// none (174-472 B). The line sat at 500 B until 2026-12-06, when every description was cut to at most
+// 300 B and the line moved here: 37 of 59 were over 300 B, roster 19,373 -> 16,408 B. Earlier trial
+// cuts below ~300 B lost triggers, so 300 is the floor that keeps the role and the Use-when triggers;
+// still a warning, so CI's --severity=fail never reds on it. Bytes, not characters (the listing is paid in bytes). A command's
 // description is out of scope: it goes to the command list, which Claude Code caps by itself.
 // It measures the AGENT FILE's description, not the SKILL.md one: the agent file is what the harness
 // re-sends, one external-* expert's is hand-maintained, and the generator reads SKILL.md with a YAML
 // parser that lintSkill's description regex does not match (a wrapped plain scalar or a multi-line
 // quoted one read as its first line only, 51 B for a 480 B value).
-const AGENT_DESCRIPTION_WARN_BYTES = 500;
+const AGENT_DESCRIPTION_WARN_BYTES = 300;
 function agentDescriptionOverBand(description, hasAgentFile) {
   return !!hasAgentFile && Buffer.byteLength(description || "", "utf8") > AGENT_DESCRIPTION_WARN_BYTES;
 }
@@ -423,13 +424,13 @@ if (args.includes("--self-test")) {
   const mtOk = missingTrigger(untriggered, "name: x\ndisable-model-invocation: true\n") === false && missingTrigger(untriggered, "name: x\n") === true;
   mtOk ? pass++ : fail++;
   console.log(`${mtOk ? "PASS" : "FAIL"}: missingTrigger — the call-site predicate honours the exemption and still fires without it`);
-  // The literal 500 on purpose: moving the constant reds this arm. Nothing ties AUTHORING §8's "500 B" to it; change that sentence too.
-  const adOk = agentDescriptionOverBand("x".repeat(500), true) === false
-    && agentDescriptionOverBand("x".repeat(501), true) === true
-    && agentDescriptionOverBand("x".repeat(501), false) === false
-    && agentDescriptionOverBand("\u00e9".repeat(251), true) === true;
+  // The literal 300 on purpose: moving the constant reds this arm. Nothing ties AUTHORING §8's "300 B" to it; change that sentence too.
+  const adOk = agentDescriptionOverBand("x".repeat(300), true) === false
+    && agentDescriptionOverBand("x".repeat(301), true) === true
+    && agentDescriptionOverBand("x".repeat(301), false) === false
+    && agentDescriptionOverBand("\u00e9".repeat(151), true) === true;
   adOk ? pass++ : fail++;
-  console.log(`${adOk ? "PASS" : "FAIL"}: agentDescriptionOverBand — 500 B passes, 501 B warns, no agent file never warns, 251 two-byte characters (502 B) warn`);
+  console.log(`${adOk ? "PASS" : "FAIL"}: agentDescriptionOverBand — 300 B passes, 301 B warns, no agent file never warns, 151 two-byte characters (302 B) warn`);
   // agentFileDescription reads the value the harness gets: escapes decoded, never the raw line's bytes.
   const afd = (d) => agentFileDescription(`---\nname: x\n${d}\nmodel: inherit\n---\nbody\n`);
   const afdOk = afd(`description: "a \\"b\\" c\\\\d"`) === 'a "b" c\\d'
@@ -833,7 +834,7 @@ console.error("stub: unknown command " + cmd); process.exit(2);
       { const u = unit(run(["arch", "--json"], "crash"), "architecture.md"); const m = u ? u.findings.find((f) => f.unscanned === true) : null; arm("arch: a node-shaped crash (file:/// frame first) → the marker quotes the TypeError line, not the frame", !!m && /TypeError: Cannot read properties/.test(m.msg), m ? m.msg.slice(0, 160) : "<no marker>"); }
       // AGENT_DESCRIPTION_LONG at the call site: the unit arms above test the predicate, these the wiring.
       const desc = (n) => `Use when testing the agent description band. ${"y".repeat(n - 45)}`;
-      for (const [nm, n, agent] of [["longexp", 501, true], ["okexp", 500, true], ["longcmd", 501, false]]) {
+      for (const [nm, n, agent] of [["longexp", 301, true], ["okexp", 300, true], ["longcmd", 301, false]]) {
         w(`.claude/skills/${nm}/SKILL.md`, `---\nname: ${nm}\ndescription: ${desc(n)}\n---\n# ${nm}\n`);
         w(`.claude/skills/${nm}/MEMORY.md`, `# ${nm} MEMORY\n`);
         if (agent) w(`.claude/agents/${nm}.md`, `---\nname: ${nm}\ndescription: ${JSON.stringify(desc(n))}\nmodel: inherit\n---\n`);
@@ -843,19 +844,19 @@ console.error("stub: unknown command " + cmd); process.exit(2);
       w(".claude/skills/wrapexp/SKILL.md", `---\nname: wrapexp\ndescription: Use when testing the agent description band\n  ${"z".repeat(470)}\n---\n# w\n`);
       w(".claude/skills/wrapexp/MEMORY.md", "# wrapexp MEMORY\n");
       w(".claude/agents/wrapexp.md", `---\nname: wrapexp\ndescription: ${JSON.stringify(`Use when testing the agent description band ${"z".repeat(470)}`)}\nmodel: inherit\n---\n`);
-      const quoted = `Use when testing escapes. ${'"q" '.repeat(118)}`.slice(0, 500);
+      const quoted = `Use when testing escapes. ${'"q" '.repeat(118)}`.slice(0, 300);
       w(".claude/skills/escexp/SKILL.md", `---\nname: escexp\ndescription: Use when testing escapes.\n---\n# e\n`);
       w(".claude/skills/escexp/MEMORY.md", "# escexp MEMORY\n");
       w(".claude/agents/escexp.md", `---\nname: escexp\ndescription: ${JSON.stringify(quoted)}\nmodel: inherit\n---\n`);
       w(".claude/skills/blockexp/SKILL.md", `---\nname: blockexp\ndescription: Use when testing an unreadable agent description.\n---\n# b\n`);
       w(".claude/skills/blockexp/MEMORY.md", "# blockexp MEMORY\n");
       w(".claude/agents/blockexp.md", `---\nname: blockexp\ndescription: |\n  Use when testing an unreadable agent description.\nmodel: inherit\n---\n`);
-      expect("agent description: an expert at 501 B → AGENT_DESCRIPTION_LONG", ["longexp", "--json"], "clean", "longexp", "AGENT_DESCRIPTION_LONG marks=0");
-      { const u = unit(run(["longexp", "--json"]), "longexp"); const f = u ? u.findings.find((x) => x.code === "AGENT_DESCRIPTION_LONG") : null; arm("agent description: the 501 B finding is warn severity (an error would make CI's --severity=fail a byte cap)", !!f && f.severity === "warn", f ? f.severity : "<no finding>"); }
-      expect("agent description: an expert at 500 B → no finding (control)", ["okexp", "--json"], "clean", "okexp", "- marks=0");
-      expect("agent description: a command (no agent file) at 501 B → no finding", ["longcmd", "--json"], "clean", "longcmd", "- marks=0");
+      expect("agent description: an expert at 301 B → AGENT_DESCRIPTION_LONG", ["longexp", "--json"], "clean", "longexp", "AGENT_DESCRIPTION_LONG marks=0");
+      { const u = unit(run(["longexp", "--json"]), "longexp"); const f = u ? u.findings.find((x) => x.code === "AGENT_DESCRIPTION_LONG") : null; arm("agent description: the 301 B finding is warn severity (an error would make CI's --severity=fail a byte cap)", !!f && f.severity === "warn", f ? f.severity : "<no finding>"); }
+      expect("agent description: an expert at 300 B → no finding (control)", ["okexp", "--json"], "clean", "okexp", "- marks=0");
+      expect("agent description: a command (no agent file) at 301 B → no finding", ["longcmd", "--json"], "clean", "longcmd", "- marks=0");
       expect("agent description: the agent file is measured — 514 B there, a wrapped plain scalar in SKILL.md → AGENT_DESCRIPTION_LONG", ["wrapexp", "--json"], "clean", "wrapexp", "AGENT_DESCRIPTION_LONG marks=0");
-      expect("agent description: 500 B decoded, over 500 B as escaped source → no finding", ["escexp", "--json"], "clean", "escexp", "- marks=0");
+      expect("agent description: 300 B decoded, over 300 B as escaped source → no finding", ["escexp", "--json"], "clean", "escexp", "- marks=0");
       expect("agent description: an agent file whose description this cannot read → one marker, not a pass", ["blockexp", "--json"], "clean", "blockexp", "AGENT_DESCRIPTION_LONG marks=1");
     } catch (e) {
       arm("arms ran to the end without throwing", false, `threw: ${e.message}`);
@@ -1281,8 +1282,9 @@ function lintNarrativeCountRefs() {
 // An "orphan agent" dispatches but loads no knowledge base — a real bug, so this ships at FINDING
 // tier (error), not info. It is the INVERSE of wshobson's AGENT_NAME_COLLISION: our strict 1:1
 // agent↔skill naming makes name collisions impossible, but nothing else enforced that the pairing
-// EXISTS. Harness built-ins (general-purpose / Explore / Plan / statusline-setup / claude) are NOT
-// files under .claude/agents/, so iterating the dir naturally excludes them — no allowlist needed.
+// EXISTS. Harness built-ins (Explore / Plan / statusline-setup / claude) are NOT files under
+// .claude/agents/, so iterating the dir excludes them; a file that REPLACES a built-in would be
+// lifted from PAIRING only, by BUILTIN_OVERRIDES below (none in this copy).
 // external-* pairs (external-wshobson-agents, …) follow the same 1:1 rule and pass.
 // (/scout will feed new external-* agent+skill pairs into the corpus.)
 // UNSCANNED (2026-09-14): an absent or unlistable .claude/agents, a roster of zero agent files, and an
@@ -1304,11 +1306,17 @@ function lintAgentSkillPairing() {
     return unit(0);
   }
   const agentFiles = names.filter((f) => f.endsWith(".md") && f !== "_agent-primer.md");
+  // A project file can REPLACE a harness built-in of the same name (e.g. .claude/agents/<built-in>.md).
+  // It is not an expert, so it has no paired skill by design; its model pin is still checked below.
+  // None in this copy: add its file name here when one is added (and in BUILTIN_AGENT_OVERRIDES, lib).
+  const BUILTIN_OVERRIDES = new Set([]);
   if (agentFiles.length === 0) findings.push(unscanned("AGENT_SKILL_PAIRING", ".claude/agents holds 0 agent files — the pairing scan measured nothing", "error"));
   for (const f of agentFiles) {
     const name = f.replace(/\.md$/, "");
     const skillDir = join(SKILLS_DIR, name);
-    if (!existsSync(skillDir)) {
+    if (BUILTIN_OVERRIDES.has(f)) {
+      // no pairing obligation; fall through to the model-pin check
+    } else if (!existsSync(skillDir)) {
       findings.push({ code: "AGENT_SKILL_PAIRING", severity: "error", msg: `agent .claude/agents/${f} has no paired skill .claude/skills/${name}/ (orphan agent — dispatches but loads no knowledge base)` });
     } else if (!existsSync(join(skillDir, "MEMORY.md"))) {
       findings.push({ code: "AGENT_SKILL_PAIRING", severity: "error", msg: `agent .claude/agents/${f} pairs to .claude/skills/${name}/ but it has no MEMORY.md (orphan agent — no knowledge base)` });

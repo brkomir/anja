@@ -1,5 +1,6 @@
 ---
 name: flows
+anja: reads
 description: Show the current status of all user flow audits. Use when asking 'what's next in the critical flow queue?' or planning the next flow audit.
 ---
 

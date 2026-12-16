@@ -26,7 +26,8 @@ Usage:
   session-labels.py partition [--sid SID8] [WINDOW] [--path P]
       one line per commit: MINE | <other sid8> | URL-OTHER | NO-TRAILER, then short sha, subject
   WINDOW is --range A..B, or --max-count N, or --since '<when>' (default '14 days ago', used only
-  when neither of the other two is given). --path limits the log to commits touching P.
+  when neither of the other two is given; a bare YYYY-MM-DD means that day's local midnight, not git's
+  "that date at the current clock time"). --path limits the log to commits touching P.
   session-labels.py urls      [--sid SID8]
       this session's remote URLs, one per line
   session-labels.py --self-test
@@ -147,17 +148,30 @@ def parse_rows(out):
     return rows
 
 
-def git_rows(since, rng, max_count=None, path=None, cwd=None):
+BARE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def since_arg(since):
+    """git reads a bare `YYYY-MM-DD` as that date at the CURRENT clock time, not midnight, so
+    `--since 2026-11-05` run at 19:59 dropped every commit of 11-05 before 19:59 — 41 of 85 of
+    one session's URL-trailer commits, all on one URL, read as a URL-join gap. A bare date means its midnight here:
+    00:00 in the RUNNING PROCESS's zone (TZ, else the system zone), not UTC and not each commit's
+    recorded offset, so the same date under CET and under TZ=UTC selects different commits."""
+    s = (since or "").strip()
+    return f"{s} 00:00:00" if BARE_DATE.match(s) else since
+
+
+def git_rows(since, rng, max_count=None, path=None, cwd=None, env=None):
     args = ["git", "log", FMT]
     if rng:
         args.append(rng)
     if max_count:
         args.append(f"--max-count={max_count}")
     if not rng and not max_count:
-        args.append(f"--since={since}")
+        args.append(f"--since={since_arg(since)}")
     if path:
         args += ["--", path]
-    r = subprocess.run(args, capture_output=True, text=True, cwd=cwd)
+    r = subprocess.run(args, capture_output=True, text=True, cwd=cwd, env=env)
     if r.returncode != 0:
         fail(f"git log failed ({' '.join(args[3:]) or 'default window'}): {r.stderr.strip()[:200]}")
     return parse_rows(r.stdout)
@@ -210,6 +224,31 @@ def self_test():
     ok = len(live) == 1 and bool(FULL_SHA.match(live[0][0]))
     bad += not ok
     print(f"{'PASS' if ok else 'FAIL'}  git_rows reads the real log as one commit per line")
+    # A URL-trailer commit at 00:00:00 on the --since day, joined to this seat through a fixture
+    # remote_session_change record: git's bare-date read (that date at the CURRENT clock time) drops
+    # it on every run but one second a day; the 23:59:59 commit is the arm's positive control.
+    import tempfile
+    repo = tempfile.mkdtemp()
+    url = "https://claude.ai/code/" + "session_" + "EARLYzzz"
+    seat_urls = read_urls([json.dumps({"type": "attachment", "attachment": {
+        "type": "remote_session_change", "text": f"Claude-Session: {url}"}})])
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null",
+         "-c", "commit.gpgsign=false"]
+    # A pre-push from a linked worktree exports GIT_DIR: inherited, init and both commits land on the pushing branch.
+    base = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")}
+    subprocess.run(g + ["init", "-q"], cwd=repo, capture_output=True, env=base)
+    for when in ("2026-01-15T00:00:00", "2026-01-15T23:59:59"):
+        env = dict(base, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", f"x {when}", "-m",
+                            f"Claude-Session: {url}"], cwd=repo, env=env, capture_output=True)
+    try:
+        got = [classify(sid, seat_urls, sc, s, v) for _, _, s, v in git_rows("2026-01-15", None, cwd=repo, env=base)]
+    finally:
+        subprocess.run(["rm", "-rf", repo])
+    ok = got == [("mine", "url"), ("mine", "url")]
+    bad += not ok
+    print(f"{'PASS' if ok else 'FAIL'}  a bare --since date keeps its midnight URL-trailer commit: {got}")
     # The project key is the SSOT's port of the harness's DO(): the three arms below pin values the
     # harness's own verbatim code produced on these strings; the fourth cross-checks the .mjs port.
     fx230 = "/tmp/" + "x" * 225
@@ -237,7 +276,6 @@ def self_test():
     ok = r.returncode == 0 and r.stdout.strip() == session_status.project_key_dir(cwd=here)
     bad += not ok
     print(f"{'PASS' if ok else 'FAIL'}  project-key \u2014 the default root is this repository from any cwd: {r.stdout.strip()[-40:]}")
-    import tempfile
     tmp = tempfile.mkdtemp()
     wt = os.path.join(tmp, "w")
     subprocess.run(["git", "worktree", "add", "--no-checkout", "--detach", wt, "HEAD"], capture_output=True, text=True)
@@ -291,7 +329,7 @@ def main(argv):
                 print(h)
         else:
             print(f"{'MINE' if kind == 'mine' else label} {short} {subj[:60]}")
-    window = (opts["--range"] or (f"last {opts['--max-count']}" if opts["--max-count"] else f"since {opts['--since']}")) \
+    window = (opts["--range"] or (f"last {opts['--max-count']}" if opts["--max-count"] else f"since {since_arg(opts['--since'])}")) \
         + (f" touching {opts['--path']}" if opts["--path"] else "")
     print(f"{sid8}: {sum(n.values())} of {total} commits ({window}) = trailer sid {n['sid']} + "
           f"trailer url {n['url']} ({len(urls)} url(s) read from this transcript) + subject scope "

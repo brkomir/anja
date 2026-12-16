@@ -88,7 +88,7 @@ if [ "${SRC:-}" = "compact" ]; then
   echo "   (umbrella subject + last exchanges + hand-off state + a session-mail store sweep.) Recovery DECAYS with delay."
   echo "   ⛔ An owner instruction arriving on this same turn does NOT defer it — the recovery is READ-ONLY and costs one turn:"
   echo "   run it FIRST, then answer them. \"Their request is small / I'll surface it after\" is the measured failure, not an exception."
-  echo "   Skip ONLY after an owner-curated \`/compact <focus>\` — and NAME the skip decision either way."
+  echo "   Skip ONLY when the /compact argument is a curation of what to keep: focus=yes is NOT a skip gate, so read focus_args on the POST-COMPACT PENDING line and run the recovery if it holds a directive — and NAME the skip decision either way."
   # THIS session's own checkpoint file — compact-save.sh writes one per session since 2026-09-07.
   # The shared compact-checkpoint.md is a
   # SPECTATOR log and is not read here: replaying its last block showed a peer worktree's
@@ -162,6 +162,15 @@ if { [ "${SRC:-}" = "compact" ] || [ "${SRC:-}" = "clear" ]; } && [ -n "$SID8" ]
   rm -f "${COMMIT_DOCTRINE_STATE_DIR:-$DIR/.claude/state}/commit-doctrine-${SID8}-part"* 2>/dev/null || true
 fi
 find "${COMMIT_DOCTRINE_STATE_DIR:-$DIR/.claude/state}" -maxdepth 1 -name 'commit-doctrine-*' -mmin +2880 -delete 2>/dev/null || true
+# Migration-rules epoch reset (2026-12-05, when migrations.md became path-scoped): a compaction or a clear wipes the
+# rules file a seat read after migration-rules-first-write.sh refused its first migration Write, so drop this session's
+# markers there and the hook refuses once more. NOT on resume, for the same reason as the commit doctrine above. The key is
+# the hook's own: the FULL session id with every character outside [A-Za-z0-9_-] turned into "_", cut to 80 (not SID8).
+MR_SID=$(printf '%s' "$SID" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-80)
+if { [ "${SRC:-}" = "compact" ] || [ "${SRC:-}" = "clear" ]; } && [ -n "$MR_SID" ]; then
+  rm -f "${MIGRATION_RULES_STATE_DIR:-$DIR/.claude/state}/migration-rules-delivered-${MR_SID}-"* 2>/dev/null || true
+fi
+find "${MIGRATION_RULES_STATE_DIR:-$DIR/.claude/state}" -maxdepth 1 -name 'migration-rules-delivered-*' -mmin +2880 -delete 2>/dev/null || true
 # Per-session checkpoint files age out on the same horizon. THREE guards on the one destructive
 # verb this hook has: (1) it reads the same COMPACT_STATE_DIR override
 # the writer and reader honour, so the smoke suite can drive it against a scratch dir instead of
@@ -183,6 +192,9 @@ if [ -n "$SID" ] && [ -f "$ML_PID_FILE" ]; then
     ML_ARM=0
   else
     rm -f "$ML_PID_FILE"
+    # The listener is dead: drop the armed marker too, or mail-listen-arm-reminder.sh reads "marker, no pid file"
+    # as armed and stays silent for the rest of the session (found in review of the 2026-12-15 start-up trim).
+    rm -f "$DIR/.claude/state/mail-listen-armed-${SID8}"
   fi
 fi
 # /standby: a parked seat's listener is disarmed ON PURPOSE — an open session that is parked must
@@ -283,6 +295,14 @@ find "$KW_STATE" -maxdepth 1 -name 'keep-warm-*.json' -mtime +7 -delete 2>/dev/n
 # An armed marker past a recurring job's 7-day auto-expiry is already read as absent by keep-warm-arm-reminder.sh;
 # one left by a session that never fired SessionEnd (a crash, a closed terminal) would otherwise stay forever.
 find "$KW_STATE" -maxdepth 1 -name 'keep-warm-armed-*' -mtime +7 -delete 2>/dev/null || true
+# keep-warm-timer-created-<sid8> holds a timer's creation epoch and is written at that creation: past 7 days the job is gone.
+find "$KW_STATE" -maxdepth 1 -name 'keep-warm-timer-created-*' -mtime +7 -delete 2>/dev/null || true
+# Its siblings keep-warm-timer-id-<sid8> (the job's id) and keep-warm-old-timer-<sid8> (the job a renewal replaced, which
+# the gate drops once that job expires) are written at a timer's creation too: past 7 days the job they name is gone.
+find "$KW_STATE" -maxdepth 1 -name 'keep-warm-timer-id-*' -mtime +7 -delete 2>/dev/null || true
+find "$KW_STATE" -maxdepth 1 -name 'keep-warm-old-timer-*' -mtime +7 -delete 2>/dev/null || true
+# keep-warm-renewed-<sid8> is a spent renew marker, read once by the renewal's own CronCreate: it ages like a turn marker.
+find "$KW_STATE" -maxdepth 1 -name 'keep-warm-renewed-*' -mmin +30 -delete 2>/dev/null || true
 # WIRED = the gate under UserPromptSubmit AND the tool block under an all-tools PreToolUse matcher, read from the
 # parsed JSON: a bare substring also matched a permissions rule, the wrong event, and the gate without its tool
 # block (all three measured emitting). The skill must exist too: the directive points
@@ -306,7 +326,10 @@ PY
 # the reminder ask once — the skill's step 3 re-touches it when the job came back. A compact keeps the session
 # id and its jobs, so the marker stays; a clear opens a NEW session id, whose marker never existed.
 case "${SRC:-}" in
-  startup|resume) [ -n "$SID8" ] && rm -f "$KW_STATE/keep-warm-armed-${SID8}" ;;
+  # restart-ready-<sid8> (/pause --restart step 3) holds the two arm reminders silent only until the restart; a
+  # startup or resume IS that restart (or a relaunch), so drop it here too, not only in the skill's AFTER list.
+  # A compact can happen inside the wait, so it keeps the file.
+  startup|resume) [ -n "$SID8" ] && rm -f "$KW_STATE/keep-warm-armed-${SID8}" "$KW_STATE/restart-ready-${SID8}" ;;
 esac
 if [ -n "$SID8" ] && [ "$UNATTENDED" != "1" ] && [ ! -f "$KW_STATE/session-standby-${SID8}" ] && [ ! -f "$KW_STATE/keep-warm-off-${SID8}" ] \
    && { [ -f "$KW_STATE/keep-warm-enabled" ] || [ -f "$KW_STATE/keep-warm-pilot-${SID8}" ]; } \
@@ -452,18 +475,24 @@ fi
 # This costs 0.27s, is SILENT unless there is news, and lands where the owner reads.
 # BOUNDED (2 lines) + before the mail dump per the EMIT-ORDER RULE above.
 #
-# FIRES ON TWO OPPOSITE READINGS, both worth interrupting for (scripts/band-o-echo-scan.py
-# check_verdict, controlled at its boundaries in --self-test):
+# PRINTS ON ONE READING ONLY (scripts/band-o-echo-scan.py check_verdict, controlled at its
+# boundaries in --self-test):
 #   RECURRENCE  a post-fix session rendered a marker => hypothesis REFUTED, re-open at framing
-#   CLEAN BAR   >=7 post-fix sessions, none rendered => first falsification rung cleared
-# Anything between is "still accumulating", which is not news and stays silent — a watch that
-# speaks while nothing has happened is one the reader learns to skip.
+# The --check of the scan also fires at CLEAN BAR (>=7 post-fix sessions, none rendered), and
+# since 2026-11-08 that stays silent here: once the bar cleared it printed at every start (217
+# post-fix sessions by then), and a watch that speaks while nothing has happened is one the
+# reader learns to skip, which is how a real RECURRENCE line would be missed. Anything short
+# of the bar is silent too.
+# The full reading, clean bar included: python3 scripts/band-o-echo-scan.py.
+# Pinned by a test that runs this block under /bin/bash.
 _echo_watch="$(perl -e 'alarm 5; exec @ARGV' -- \
-  python3 "$DIR/scripts/band-o-echo-scan.py" --check 2>/dev/null)" && {
-  echo ""
-  echo "🔁 FIRST-TURN ECHO WATCH — $_echo_watch"
-  echo "   · detail: python3 scripts/band-o-echo-scan.py"
-}
+  python3 "$DIR/scripts/band-o-echo-scan.py" --check 2>/dev/null)" && case "$_echo_watch" in
+  RECURRENCE*)
+    echo ""
+    echo "🔁 FIRST-TURN ECHO WATCH — $_echo_watch"
+    echo "   (the fix was closed 2026-11-08: reopen it) · detail: python3 scripts/band-o-echo-scan.py"
+    ;;
+esac
 true
 
 # Cross-session mail (deliver-and-surface handoffs): GC

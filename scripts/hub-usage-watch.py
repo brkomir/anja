@@ -63,8 +63,13 @@ the watch cannot print the line that lifts one (the hub checks the marker as wel
 
 THE WEEKLY LINE trusts by the same `ts` rule and a finite, non-boolean `seven_day_pct`, read from the same file
 and never needing the five-hour fields: right at a five-hour reset the feed reads five_hour_pct None beside a
-live seven_day_pct (22:20Z on 2026-10-21: None and 18), and the weekly line still decides on it while the
-five-hour line reports `no trusted reading (no five_hour_pct)` as it always has. `seven_day_resets_at`
+live seven_day_pct (22:20Z on 2026-10-21: None and 18), and the weekly line still decides on it. A fresh file
+whose five_hour_pct is absent or null beside a trusted seven_day_pct turns the five-hour line off (five_hour_off):
+an account with no five-hour limit reads that way on every poll. Pause mode then prints
+`five-hour line off …`, never a dead-feed notice; after E the resume watch lifts the pause with
+`USAGE-RESUME five-hour-off` (before E it keeps waiting, as for any reading without a second sign of another
+account). Both figures gone, or a five_hour_pct present but not a finite number, is still
+`no trusted reading (no five_hour_pct)`. `seven_day_resets_at`
 (scripts/statusline.py writes it since this line was added) only decides trust when it is a number already
 past (a boolean counts, as in the guard), the old window's figure not yet cleared; any other value, absent, a
 string, milliseconds or further ahead than seven days, prints `resets_at=unknown` and leaves the reading
@@ -182,6 +187,13 @@ def five_hour(rec, why, now):
     return {"pct": pct, "reset": reset}, None
 
 
+def five_hour_off(raw, now):
+    """A fresh file with five_hour_pct absent or null beside a trusted weekly figure: an account with no five-hour
+    limit, where the feature stays and is only turned off while there is no five-hour reading. Both
+    figures gone is still a dead feed (rate_limits missing or renamed), so the weekly figure is required."""
+    return raw is not None and raw.get("five_hour_pct") is None and weekly(raw, None, now)[0] is not None
+
+
 def paused_by_usage(marker):
     """Whether the hub's pause marker is the one the limit caused (`cause=usage`, review-hub/SKILL.md § ⏸ step 7)."""
     try:
@@ -231,6 +243,15 @@ def decide(path, now, pause_at, resume_after, marker, weekly_at=WEEKLY_PAUSE_AT,
             return True, line, None
     rec, why = five_hour(raw, raw_why, now)
     if rec is None:
+        if five_hour_off(raw, now):
+            if resume_after is None:
+                return False, "usage watch: five-hour line off (no five_hour_pct); weekly line on", None
+            # after E, under a cause=usage marker (both checked above): the window the pause waited on is over and
+            # the feed shows no five-hour figure, so nothing is left for this line to hold the hub on
+            line = weekly_pause(raw, raw_why, now, weekly_at)
+            if line:
+                return True, line, None
+            return True, "USAGE-RESUME five-hour-off", None
         return False, f"usage watch: no trusted reading ({why})", why
     pct = rec["pct"]
     if resume_after is None:

@@ -1,6 +1,7 @@
 ---
 name: test-gap
-description: Analyze a specific file or feature and identify what's tested vs what's not. Use when writing tests for legacy code or when an audit surfaces coverage gaps.
+anja: reads
+description: "List which code paths in one file or feature are tested and which are not, with the test each gap needs (error paths, both sides of a branch, credit refunds, auth checks); report only, writes no tests. Use after a fix and before committing (\"did I cover this?\"), when adding tests to older code, or when a review flags coverage gaps in one file. To grade a whole flow or feature audit, use /audit-check."
 ---
 
 # Test Gap — Find Untested Code Paths

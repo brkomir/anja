@@ -15,7 +15,7 @@ import { readdirSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { MODEL_INVOKED_EXPERTS, pairingViolations } from "./lib/skill-overrides-pairing.mjs";
+import { MODEL_INVOKED_EXPERTS, pairingViolations, expertAgentNames } from "./lib/skill-overrides-pairing.mjs";
 
 const USAGE = `usage: node scripts/generate-expert-agents.mjs [--check]
   (no argument)  write every generated .claude/agents/<expert>.md
@@ -376,6 +376,9 @@ if (CHECK) {
     .map((f) => f.slice(0, -3));
   const generated = new Set(EXPERTS);
   const orphans = onDisk.filter((n) => !generated.has(n));
+  // Every agent file on disk is generated here; a project file that replaces a harness built-in is the
+  // one kind of orphan, and this copy ships none. A literal on purpose, not ...BUILTIN_AGENT_OVERRIDES (lib):
+  // it is what reds when a name joins that set alone.
   const expectedOrphans = [];
   const unexpected = orphans.filter((n) => !expectedOrphans.includes(n));
   const missing = expectedOrphans.filter((n) => !orphans.includes(n));
@@ -394,8 +397,8 @@ if (CHECK) {
 // settings.json skillOverrides must hide every expert agent from the model's skill listing
 // ("user-invocable-only"), except the model-invoked set. The generator never writes that line
 // (process-new-skill.md § Update integrations), and a roster commit shipped two
-// experts without it — caught only by a peer's full unit run of the settings-overrides test,
-// which this mirrors so the gap surfaces at generate time, not at the next tier run.
+// experts without it — found only in a later full unit run; this check mirrors the
+// settings-overrides test so the gap surfaces at generate time, not at the next tier run.
 {
   let overrides = null;
   try {
@@ -411,9 +414,7 @@ if (CHECK) {
     }
   }
   if (overrides) {
-    const agentNames = readdirSync(AGENTS_DIR)
-      .filter((f) => f.endsWith(".md") && !f.startsWith("_"))
-      .map((f) => f.slice(0, -3));
+    const agentNames = expertAgentNames(AGENTS_DIR);
     const violations = pairingViolations(overrides, agentNames);
     if (violations.length) {
       console.error(

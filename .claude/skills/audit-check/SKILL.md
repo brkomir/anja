@@ -1,6 +1,7 @@
 ---
 name: audit-check
-description: Verify the quality and completeness of a feature or flow audit. Use after an audit's fixes are implemented and before marking it COMPLETE — catches lazy deferrals, source-grep disguised as tests, missing fixes, unverified claims.
+anja: starts helpers
+description: Verify that a feature, flow or ops-entry audit (an /expert-review panel on one tracked feature, user flow or backend entry point, listed by /features, /flows or /ops) is really finished. Use after that audit's fixes are implemented and before its tracker row is marked COMPLETE — reruns the tests and catches lazy deferrals, tests that only grep source code, missing fixes, unverified claims.
 ---
 
 # Audit Quality Check

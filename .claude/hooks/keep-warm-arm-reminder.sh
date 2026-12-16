@@ -11,8 +11,8 @@
 # applied to the third directive.
 #
 # Silent when: SKIP_KEEP_WARM_ARM_REMINDER=1 (launch env) · the prompt is a keep-warm
-# ping · no session id · an armed marker under 7 days old exists (keep-warm-armed-marker.sh writes it
-# on the timer's CronCreate; the skill's already-armed path touches it too) · the seat
+# ping · no session id · an armed marker whose timer is under 7 days old exists (keep-warm-armed-marker.sh
+# writes it, holding the CronCreate epoch, on the timer's CronCreate; the skill's already-armed path touches it) · the seat
 # is on /standby · /keep-warm off holds · neither the fleet switch nor this session's
 # pilot marker exists · the gate and tool-deny hooks are not both wired (the same
 # condition session-start.sh gates its directive on: a timer without its gate turns
@@ -49,11 +49,31 @@ STATE="${FF_STATE_DIR:-$DIR/.claude/state}"
 # Cheap file tests first; python starts only when a reminder might be owed.
 MARKER="$STATE/keep-warm-armed-${SID8}"
 # A recurring CronCreate job auto-expires 7 days after creation (Claude Code docs, "Scheduled tasks" →
-# "Seven-day expiry"). The marker is written at or after the job's creation, so a marker older than 7 days
-# (10080 min) names an expired timer: treat it as absent. One-sided: a job restored on resume and re-touched
-# by the skill's step 3 is older than its marker, and that case still reads armed until the marker ages out.
-[ -n "$(find "$MARKER" -mmin -10080 2>/dev/null)" ] && exit 0
+# "Seven-day expiry"), so a timer older than 7 days (604800 s) is gone: treat its marker as absent.
+# The age is the job's own: keep-warm-armed-marker.sh writes the CronCreate epoch INTO the marker, and the
+# later touches (the skill's step 3, after a compaction) move only the mtime (2026-11-28: in one session
+# a touch 12 h after creation kept this hook silent for 12 h after the job died).
+# Fallback, an empty or unreadable body (a marker written before 2026-11-28, or one step 3 created after a
+# resume, whose restored job's creation time no file records): the mtime, as before, which is one-sided late.
+# A body stamped more than 2 minutes in the future (clock stepped back) is not trusted either: the mtime decides.
+_kw_created=$(head -n 1 "$MARKER" 2>/dev/null | awk '{print $1}')
+if [[ "$_kw_created" =~ ^[1-9][0-9]{8,10}$ ]] && [ $(( _kw_created - $(date +%s) )) -le 120 ]; then
+  [ $(( $(date +%s) - _kw_created )) -lt 604800 ] && exit 0
+else
+  # No epoch in the marker (a resume's step 3 re-created it empty): the copy keep-warm-armed-marker.sh keeps beside it,
+  # when it is not later than the marker's mtime (keep-warm-gate.py timer_age(), the same rule); else the mtime.
+  _kw_side=$(head -n 1 "$STATE/keep-warm-timer-created-${SID8}" 2>/dev/null | awk '{print $1}')
+  _kw_mt=$(date -r "$MARKER" +%s 2>/dev/null)
+  if [[ "$_kw_side" =~ ^[1-9][0-9]{8,10}$ ]] && [[ "$_kw_mt" =~ ^[0-9]+$ ]] && [ "$_kw_side" -le $(( _kw_mt + 120 )) ]; then
+    [ $(( $(date +%s) - _kw_side )) -lt 604800 ] && exit 0
+  else
+    [ -n "$(find "$MARKER" -mmin -10080 2>/dev/null)" ] && exit 0
+  fi
+fi
 [ -f "$STATE/session-standby-${SID8}" ] && exit 0
+# /pause --restart deleted the timer on purpose (/restart may refuse beside it): silent while its restart-ready
+# file is younger than 12 h (the same test as mail-listen-arm-reminder.sh).
+[ -n "$(find "$STATE/restart-ready-${SID8}" -mmin -720 2>/dev/null)" ] && exit 0
 [ -f "$STATE/keep-warm-off-${SID8}" ] && exit 0
 { [ -f "$STATE/keep-warm-enabled" ] || [ -f "$STATE/keep-warm-pilot-${SID8}" ]; } || exit 0
 [ -f "$DIR/.claude/skills/keep-warm/SKILL.md" ] || exit 0
@@ -81,6 +101,6 @@ CTX=$(cat <<'TXT'
 🔥 KEEP-WARM NOT ARMED — standing directive, not yet done this session. The SessionStart directive (keep-warm is on by default) says to run `/keep-warm on` on the first turn, and this session has not recorded an armed timer. ACT NOW, alongside the user's task and in the same turn: invoke the keep-warm skill with `on` — CronList; if a job's prompt already starts '[keep-warm]' the timer is armed, so run `touch @MARKER@` (that file is what silences this reminder, and a CronList on its own writes nothing); only if no such job is listed, CronCreate recurring '7,22,37,52 * * * *' with the exact prompt in .claude/skills/keep-warm/SKILL.md. Without it the prompt cache goes cold whenever the owner steps away for more than an hour, and the next message from the owner pays a full re-cache. This reminder re-injects every turn until that marker exists. Skip only if the owner said /keep-warm off, or in a one-shot / non-interactive run.
 TXT
 )
-CTX="${CTX//@MARKER@/$MARKER}"
+CTX=${CTX//@MARKER@/"$MARKER"}  # assignment form, replacement quoted: bash 3.2 keeps literal quotes inside "${...}", bash 5.2+ reads an unquoted replacement's \ and &
 printf '{\n  "hookSpecificOutput": {\n    "hookEventName": "UserPromptSubmit",\n    "additionalContext": "%s"\n  }\n}\n' "$CTX"
 exit 0

@@ -102,6 +102,8 @@ const MAX_TITLE = 140;
  *  under (HARD_CAP - RESERVE) wins. A 255-entry file cannot afford a 240-char
  *  digest; a 35-entry file can. Same rule, different outcome — no per-file knob. */
 const DIGEST_LADDER = [240, 180, 140, 110, 85, 65, 50, 38, 28, 20, 0];
+/** The sharded router's digest index lists entry titles only (cap 0); see renderRouter. */
+const ROUTER_DIGEST_CAP = 0;
 
 const DATE_HEADING = /^## (20\d\d-\d\d-\d\d)/;
 const ANY_H2 = /^## /;
@@ -667,7 +669,10 @@ export function digestOf(block) {
  */
 export function renderDigest(d, cap) {
   const parts = [truncate(d.sentence, cap, true)];
-  if (d.revisit) parts.push(`Revisit: ${truncate(d.revisit, cap, true)}`);
+  // At cap 0 `truncate` returns "", so the label alone would survive the filter and leave a
+  // dangling "— Revisit: " on a titles-only row; push the label only when its text survived.
+  const revisit = d.revisit ? truncate(d.revisit, cap, true) : "";
+  if (revisit) parts.push(`Revisit: ${revisit}`);
   return parts.filter(Boolean).join(" | ");
 }
 
@@ -1749,20 +1754,17 @@ function renderRouter({ preambleLines, files, routerCap, partTotal, stats, skill
     // signal. Measured 2026-08-09: 2 rows against 28 sections, and a manifest byte column reading
     // 15,458 for a 25,517 B file. Deliberately a CONSTANT sentence — no count, no timestamp — so
     // it cannot itself rot, and so it adds no per-roll churn to a file every roll rewrites.
-    `Digests for the CURRENT shard only, and this index is a SNAPSHOT from the last roll — entries appended to that shard since are NOT listed here. Older entries are reachable through the manifest above.`,
+    `Titles of the CURRENT shard's entries only, and this index is a SNAPSHOT from the last roll — entries appended to that shard since are NOT listed here. Each entry's full text is in the shard; older entries are reachable through the manifest above.`,
     "",
   ].join("\n");
 
-  // Same descending ladder as the classic mode: the largest digest length whose full index
-  // still fits. One rule, no per-file knob.
-  let chosen = "";
-  for (const candidate of DIGEST_LADDER) {
-    const rows = routerDigestRows(current, candidate);
-    const text = `${fixed}\n${rows.join("\n")}\n`;
-    chosen = text;
-    if (bytes(text) <= routerCap - RESERVE_BYTES) break;
-  }
-  return chosen;
+  // TITLES ONLY (2026-12-05, after a blind replay test on qa-expert:
+  // the per-entry summaries, machine-cut copies of each entry's first sentence and Revisit line,
+  // cost about half the router and showed no measurable benefit over titles alone, while
+  // removing the list entirely cost review quality).
+  // The classic layout keeps its ladder; this is the router's digest only.
+  const rows = routerDigestRows(current, ROUTER_DIGEST_CAP);
+  return `${fixed}\n${rows.join("\n")}\n`;
 }
 
 // ------------------------------------------------------------- layout / roll
@@ -2644,9 +2646,9 @@ export function validateLayout(res, routerName) {
  *
  * ⛔ ROUTER-KEYED, NOT DIRECTORY-KEYED, AND THAT IS THE WHOLE POINT. Every sweep written for
  * this problem before this one — including three review lenses' and two of my own — enumerated
- * DIRECTORIES and resolved `<dir>/MEMORY.md`. `.claude/skills/meta` holds TWO sharded layouts
- * (MEMORY.md and CHANGELOG.md), so all of them reported the fleet clean while CHANGELOG sat 4
- * sections behind its index. The obligation is "every router is current", and the unit of that
+ * DIRECTORIES and resolved `<dir>/MEMORY.md`. One skill dir held TWO sharded layouts
+ * (MEMORY.md and a second router), so all of them reported the fleet clean while the second
+ * router sat 4 sections behind its index. The obligation is "every router is current", and the unit of that
  * obligation is a ROUTER; a dir-keyed walk is the wrong axis, exhaustive and green over the
  * wrong set.
  *
@@ -3420,8 +3422,15 @@ Revisit: never.
   const straddle = `Lead ${"word ".repeat(44)}**bold phrase that straddles the digest cap by a wide margin** end.`;
   const routerRow = splitMemorySharded(`# Memory\n\npreamble\n\n## 2026-01-01 — wiring entry\n${straddle}\n`, { skillDir: "/tmp/x" })
     .router.split("\n").find((l) => l.startsWith("- [·] 2026-01-01 — wiring entry")) ?? "";
-  ok("WIRING router: routerDigestRows truncates through renderDigest (no orphaned **)",
-    routerRow.includes("bold phrase…") && !routerRow.includes("**"), JSON.stringify(routerRow.slice(-60)));
+  // The router lists TITLES ONLY since 2026-12-05 (ROUTER_DIGEST_CAP = 0), so its row must carry
+  // no digest at all — neither the sentence nor a dangling `Revisit:` label — and no stray `**`.
+  ok("WIRING router: the row is the title alone (no digest, no orphaned **)",
+    routerRow === "- [·] 2026-01-01 — wiring entry", JSON.stringify(routerRow.slice(-60)));
+  const cap0 = renderDigest({ sentence: "S.", revisit: "when it ships" }, 0);
+  ok("cap 0: renderDigest returns nothing, never a bare `Revisit: ` label", cap0 === "", JSON.stringify(cap0));
+  const routerText = splitMemorySharded(`# Memory\n\npreamble\n\n## 2026-01-01 — wiring entry\n${straddle}\n`, { skillDir: "/tmp/x" }).router;
+  ok("router index sentence says titles, never digests",
+    routerText.includes("Titles of the CURRENT shard's entries only") && !routerText.includes("Digests for the CURRENT shard"), "");
   const classicRow = splitMemory(`# M\n\n## 2026-01-01 — wiring entry\n${straddle}\n\n## 2026-02-01 — other\nBody.\n`, { target: 200, hardCap: 4000 })
     .hot.split("\n").find((l) => l.startsWith("- 2026-01-01 — wiring entry")) ?? "";
   ok("WIRING classic: indexRow truncates through renderDigest (no orphaned **)",
@@ -3700,10 +3709,10 @@ Revisit: never.
     ok("PRECONDITION: the renderer wrote one row per section", genRows.length === 4, `${genRows.length} rows`);
     const cutRow = genRows.find((l) => l.startsWith("- [·] 2026-08-02 — a title the renderer must cut")) ?? "";
     ok("PRECONDITION: one row's title is cut with `…`",
-      /… — Second body\.$/.test(cutRow) && !cutRow.includes("fixture"), cutRow.slice(-40));
+      /…$/.test(cutRow) && !cutRow.includes("fixture") && !cutRow.includes("Second body"), cutRow.slice(-40));
     ok("PRECONDITION: an `[L#]` row whose title carries ` — `",
-      genRows.some((l) => l.startsWith("- [L9001] 2026-08-03 — L9001: a numbered lesson — whose title carries a dash — ")));
-    ok("PRECONDITION: an undated `— —` row", genRows.some((l) => l.startsWith("- [·] — — Undated section — ")));
+      genRows.includes("- [L9001] 2026-08-03 — L9001: a numbered lesson — whose title carries a dash"));
+    ok("PRECONDITION: an undated `— —` row", genRows.includes("- [·] — — Undated section"));
     const res0 = checkRouterRows(fx.router, reconstructFromLayout(loadLayout(tdir)));
     ok("generated rows PASS, every one examined (cut title, [L#], undated)",
       res0.rows === 4 && res0.unbacked.length === 0, JSON.stringify(res0).slice(0, 120));
@@ -4184,7 +4193,7 @@ function shardedMain(argv, dryRun) {
     // "OK" here never means "nothing in this directory was lost"; say so in the sentence.
     // A raw bytes-in/bytes-out compare per directory was considered and deliberately NOT built:
     // with the denominator stated in the sentence itself there is no misled reader left for it to
-    // rescue — that option was closed on 2026-08-30.
+    // rescue — that option is closed.
     console.log(`\nconservation: ${r.res.conservation.ok ? "OK" : "FAILED"} (${r.res.conservation.linesBefore} lines — parsed corpus only; bytes the reader discards are outside this comparison)`);
     if (!dryRun) {
       // A SIGKILLed roll leaves .roll.lock held by a dead pid; until this call the normal path
@@ -4267,8 +4276,7 @@ function shardedMain(argv, dryRun) {
   // router-agreement guard exists to catch, committed BY that guard. It broke `--shard` for every
   // source not named MEMORY.md. Found independently by BOTH reviewers.
   // Measured: `--shard <d>/CHANGELOG.md --in-place` -> rc=1, 1 file at the commit; rc=0,
-  // 2 files at its parent. Fails closed, so no data loss — the workflow was simply dead, and
-  // `--shard RULES.md` was the remaining path for the RULES split.
+  // 2 files at its parent. Fails closed, so no data loss — the workflow was simply dead.
   const resolvedRouter = opts.routerName ?? path.basename(file);
   const res = splitMemorySharded(raw, { ...opts, routerName: resolvedRouter, skillDir: path.dirname(file) });
   assertLineConservation(file, res.conservation);
@@ -4326,15 +4334,15 @@ function main() {
     console.log(`scanned=${rows.length} needs-attention=${bad.length}`);
     // ⛔ SAY WHAT THIS CANNOT SEE — a clean exit here read as fleet-wide two-tier coverage and is
     // not. scanRouters walks `<skill>/MEMORY*.md` families. The
-    // RULES two-tier (split 2026-09-04) has a
+    // other two-tier family has a
     // DIFFERENT layout and a DIFFERENT tool, so it is invisible here by construction, not by bug —
     // and "0 needs-attention" is exactly the shape of a covered check. The line below is printed
     // UNCONDITIONALLY, on the clean path too, because that is the only path where the false read
     // happens. NOT folded into rc: `.githooks/pre-commit` invokes this against a temp checkout of
-    // the STAGED tree, where a repo-wide RULES verdict would be answering a different question,
+    // the STAGED tree, where a repo-wide verdict on that family would be answering a different question,
     // and folding it would silently widen that hook's blast radius.
     console.log(
-      "coverage: MEMORY two-tier only. The RULES two-tier is NOT scanned here — run `node scripts/rules-tier-split.mjs --check`.",
+      "coverage: MEMORY two-tier only. The other two-tier family is NOT scanned here — run `node scripts/rules-tier-split.mjs --check`.",
     );
     process.exit(bad.length ? 1 : 0);
   }

@@ -1,6 +1,7 @@
 ---
 name: launch
-description: Show launch-readiness status from the LAUNCH.md runbook — critical-path / in-control / discretionary / paid-launch tracks, with done/open counts and the next action. Use when asking "where are we on launch?" or "what's left before we can ship?". `/launch check` runs the automated pre-launch checklist (tsc, tests, migrations, env, security/SEO/legal grep; the former /launch-check, merged here). Companion to /flows + /ops (audit coverage).
+anja: reads
+description: "Show launch-readiness status from the LAUNCH.md runbook — done/open checkbox counts per section, whether the soft-launch and paid-launch gates are met, and the next action. Use when asking \"where are we on launch?\" or \"what's left before we can launch?\". `/launch check` runs the automated pre-launch checklist (tsc, tests, migrations, env, security/SEO/legal grep; the former /launch-check). Companion to /flows + /ops (audit coverage)."
 ---
 
 # Launch Runbook Status

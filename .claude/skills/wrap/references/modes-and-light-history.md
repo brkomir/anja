@@ -57,7 +57,7 @@ Opus light became the default wrap mode after a comparison on lines 34505-56600 
 
 ## Digest default
 
-The digest + ask pass is the default; `--light` and `--full` are two parameters that select a raw pass, and `/wrap --sonnet` runs everything on Sonnet, at medium effort for the helper agents that feed the digest or for whatever is the lowest-risk part of the deep-scan phase. It followed a measured test of the wrap's read view and a cost comparison against regular Opus full wraps. Mechanics: `.claude/skills/deep-pass/SKILL.md` (slicing, the DIGEST bullet) and its detail § Digest.
+The digest + ask pass is the default; `--light` and `--full` are two parameters that select a raw pass, and `/wrap --sonnet` runs the wrap's own work on Sonnet. It no longer touches the deep-pass helpers: every slice and top-up agent runs on Sonnet at high effort whatever the session runs on (on Opus under `/wrap --opus`), so `--sonnet` changes nothing for them. It followed a measured test of the wrap's read view and a cost comparison against regular Opus full wraps. Mechanics: `.claude/skills/deep-pass/SKILL.md` (slicing, the DIGEST bullet) and its detail § Digest.
 
 The `SKILL.md` § When to Use paragraph this replaced, with the copy's edits:
 

@@ -66,6 +66,11 @@
 # Runtime: minutes, not seconds — whole-suite local runs took 3m34s-3m48s at 1444-1448 checks (2026-09-14), ~103 s as a CI step (2026-09-01); re-measure before quoting. Fail-loud, fail-fast.
 
 set -u
+# A fixture root that can never be the cwd. The old form, cd into "$(mktemp -d)" then pwd -P, turns a failed mktemp (a full disk)
+# into `cd ""`, which bash runs as a no-op, so the root becomes REPO_ROOT and the section's git verbs, hook runs
+# and closing rm -rf act on this repo. On failure this returns a path under /dev/null, where nothing can be
+# created, written, run or removed, so every arm of that section goes red instead.
+_fx_root() { local d; d=$(mktemp -d 2>/dev/null) && [ -d "$d" ] && d=$(cd "$d" && pwd -P) && [ -n "$d" ] && [ "$d" != "$(pwd -P)" ] && { printf '%s' "$d"; return 0; }; echo "FATAL: mktemp -d failed; this fixture root is /dev/null/mktemp-failed" >&2; printf '%s' /dev/null/mktemp-failed; return 1; }
 # The suite measures the HOOKS, not the operator's environment. Every SKIP_* escape valve is
 # cleared here so an arm reads the mechanism; an arm that tests a valve sets it inline
 # (`SKIP_X=1 bash hook.sh`). Measured 2026-09-07: `.claude/settings.json`'s env block carries
@@ -312,6 +317,8 @@ cd "$REPO_ROOT"
 PASS=0
 FAIL=0
 FAILS=()
+SKIP=0
+SKIPS=()
 
 # The subagent-memory bypass marker — a PER-PROCESS temp path, NOT the live default
 # /tmp/claude-meta-mem-allow. The suite touches this to test the hook's bypass
@@ -371,6 +378,23 @@ fail() {
   FAIL=$((FAIL+1))
   FAILS+=("$1")
   echo "  ✗ $1"
+}
+
+# A section whose hook (or helper) file may be absent opens with `if smoke_section <repo-relative path> "<name>"; then`
+# and closes with `fi`. The public copy ships this suite without some of the hooks it tests; there a missing file
+# skips its section with one line and the tally counts it under SKIPPED,
+# instead of every arm going red. Skips never fail the run. In this repository every guarded file exists, so a missing
+# one is a renamed or deleted hook whose arms silently stopped: there it FAILS where it would skip. This repository is
+# told by scripts/release/smoke-expected-failures.txt, which only the source carries (the copy ships it at another path).
+smoke_section() {
+  [ -e "$REPO_ROOT/$1" ] && return 0
+  if [ -e "$REPO_ROOT/scripts/release/smoke-expected-failures.txt" ]; then
+    fail "$2: $1 is missing from the source repository, so its section did not run"; return 1
+  fi
+  SKIP=$((SKIP+1))
+  SKIPS+=("$2: $1 is not in this checkout")
+  echo "  - skipped $2: $1 is not in this checkout"
+  return 1
 }
 
 assert_eq() {
@@ -758,7 +782,7 @@ assert_contains "FIRE Bash cd into the Band-O dir → deny" "$out" '"permissionD
 # These arms build their own symlink, so they reproduce on any host, and run the
 # hook from the PHYSICAL dir, the spelling os.getcwd() returns. Both FIRE arms require a deny;
 # the SAFE arm pins that the walk does not turn a read into a deny.
-_alws_phys=$(cd "$(mktemp -d)" && pwd -P); _alws_lnk_dir=$(mktemp -d); ln -s "$_alws_phys" "$_alws_lnk_dir/proj"
+_alws_phys=$(_fx_root); _alws_lnk_dir=$(mktemp -d); ln -s "$_alws_phys" "$_alws_lnk_dir/proj"
 _alws_link="$_alws_lnk_dir/proj"
 out=$(cd "$_alws_phys" && _alwb 'echo x >> .claude/rules/bash-environment.md' | CLAUDE_PROJECT_DIR="$_alws_link" bash "$REPO_ROOT/$ALW")
 assert_contains "FIRE Bash redirect, CLAUDE_PROJECT_DIR spelled through a symlink, cwd physical → deny (symlinked-root fail-open)" "$out" '"permissionDecision": "deny"'
@@ -949,7 +973,7 @@ _alwe_v() {  # $1 project dir (cwd + CLAUDE_PROJECT_DIR), $2 file_path, $3 marke
     | (cd "$1" && CLAUDE_PROJECT_DIR="$1" FF_ALWAYS_LOADED_ALLOW_MARKER="$3" bash "$REPO_ROOT/$ALW" 2>/dev/null)); _rc=$?
   case "$_o" in *'"permissionDecision": "deny"'*) printf 'DENY rc=%s' "$_rc" ;; '') printf 'ALLOW rc=%s' "$_rc" ;; *) printf 'OTHER rc=%s' "$_rc" ;; esac
 }
-_alwe_P=$(cd "$(mktemp -d)" && pwd -P); _alwe_O=$(cd "$(mktemp -d)" && pwd -P); _alwe_live=$(mktemp); _alwe_shut="$_alwe_live.closed"
+_alwe_P=$(_fx_root); _alwe_O=$(_fx_root); _alwe_live=$(mktemp); _alwe_shut="$_alwe_live.closed"
 mkdir -p "$_alwe_P/.claude/rules" "$_alwe_P/.claude/orchestrator" "$_alwe_O/.claude/rules"
 echo x > "$_alwe_P/.claude/rules/security.md"; echo x > "$_alwe_P/AGENTS.md"; echo x > "$_alwe_O/.claude/rules/foo.md"
 ln -s .claude/rules "$_alwe_P/lnk"; ln -s .claude/orchestrator "$_alwe_P/lnkO"; ln -s "$_alwe_P/.claude/rules" "$_alwe_O/lnk"
@@ -988,7 +1012,7 @@ assert_eq "EWSP SAFE door closed: plans/caf<U+00E9>.md (non-ASCII, folds onto no
 assert_eq "EWSP SAFE door closed: plans/cafe<U+0301>.md (decomposed form of the same name) → ALLOW" "ALLOW rc=0" "$(_alwe_v "$REPO_ROOT" "$REPO_ROOT/plans/cafe$(printf '\314\201').md" "$_alwe_shut")"
 # 2026-10-30: a python3 that exits 3 on every call must not open the provably-outside carve; the carve needs
 # the AL_OUTSIDE token on stdout too. The payload is built with the real python3; only the hook sees the shim.
-_alwe_shim=$(cd "$(mktemp -d)" && pwd -P); printf '#!/bin/sh\nexit 3\n' > "$_alwe_shim/python3"; chmod +x "$_alwe_shim/python3"
+_alwe_shim=$(_fx_root); printf '#!/bin/sh\nexit 3\n' > "$_alwe_shim/python3"; chmod +x "$_alwe_shim/python3"
 _alwe_e3=$(python3 -c 'import json,sys; print(json.dumps({"session_id":"deadbeef-0000-0000-0000-0000","tool_name":"Edit","tool_input":{"file_path":sys.argv[1],"old_string":"a","new_string":"b"}}))' "$REPO_ROOT/.claude/rules/security.md" \
   | (cd "$REPO_ROOT" && PATH="$_alwe_shim:$PATH" CLAUDE_PROJECT_DIR="$REPO_ROOT" FF_ALWAYS_LOADED_ALLOW_MARKER="$_alwe_shut" bash "$REPO_ROOT/$ALW" 2>/dev/null))
 case "$_alwe_e3" in *'"permissionDecision": "deny"'*) _alwe_e3v=DENY ;; '') _alwe_e3v=ALLOW ;; *) _alwe_e3v=OTHER ;; esac
@@ -1382,6 +1406,13 @@ assert_empty "SAFE quoted MENTION of the pattern (the FP class)" "$out"
 out=$(echo '{"tool_name":"Bash","tool_input":{"command":"git log --oneline -5"}}' | BASH_SAFETY_NO_LOG=1 bash .claude/hooks/bash-safety-warn.sh 2>&1)
 assert_empty "SAFE ordinary 'git log' with no --author" "$out"
 
+# A global option between `git` and `log` (`git -C <dir> log`, common in review briefs) escaped the arm until the
+# 2026-12-15 fold (a review finding on the start-up trim, which archived the resident "NEVER git log --author" clause).
+out=$(echo '{"tool_name":"Bash","tool_input":{"command":"git -C /tmp/x log --author=x"}}' | BASH_SAFETY_NO_LOG=1 bash .claude/hooks/bash-safety-warn.sh 2>&1)
+assert_contains "FIRE on 'git -C <dir> log --author=' → warn" "$out" "CANNOT ANSWER SEAT ATTRIBUTION"
+out=$(echo '{"tool_name":"Bash","tool_input":{"command":"git -C /tmp/x log -5"}}' | BASH_SAFETY_NO_LOG=1 bash .claude/hooks/bash-safety-warn.sh 2>&1)
+assert_empty "SAFE 'git -C <dir> log -5' with no --author (control for the arm above)" "$out"
+
 # --- DATE-ORDER arm (2026-09-07): `--author-date-order` is an ORDERING
 # flag and a measured NO-OP on this tree (one git identity; byte-identical to plain `git log`), so a seat
 # typing it under a "my commits" caption gets the whole fleet under a label reading "mine" — 22 of the
@@ -1433,6 +1464,7 @@ assert_empty "SAFE explicit file 'git add'" "$out"
 out=$(echo '{"tool_name":"Bash","tool_input":{"command":"git add $PATHS"}}' | bash .claude/hooks/block-dangerous.sh 2>&1); ec=$?
 assert_eq "FIRE 'git add \$VAR' → block exit 2" "2" "$ec"
 assert_contains "FIRE 'git add \$VAR' → zsh word-split deny" "$out" "zsh word-split trap"
+assert_contains "FIRE 'git add \$VAR' → deny text never prescribes the refused zsh flag" "$out" 'never ${(f)VAR}'
 
 out=$(echo '{"tool_name":"Bash","tool_input":{"command":"git commit -o $PATHS -m x"}}' | bash .claude/hooks/block-dangerous.sh 2>&1); ec=$?
 assert_eq "FIRE 'git commit -o \$VAR' → block exit 2" "2" "$ec"
@@ -2207,6 +2239,25 @@ ec=$?
 assert_eq "SAFE ls -la → exit 0" "0" "$ec"
 assert_empty "SAFE ls -la → silent" "$out"
 
+echo ""
+echo "=== secret-print-guard.py (PreToolUse Bash|Monitor|Read|Grep BLOCK — printing a secret config file, 2026-12-15) ==="
+# Full arm table: a unit test file. These arms prove the file runs and keeps its two-channel contract:
+# deny = exit 2 + ONE deny document on stdout; allow = exit 0 + empty stdout. env -i so no SKIP_SECRET_PRINT_GUARD leaks in.
+_spg() { env -i PATH="$PATH" HOME="$HOME" SECRET_PRINT_GUARD_NO_LOG=1 python3 .claude/hooks/secret-print-guard.py 2>/dev/null; }
+sout=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"head -c 200 .claude/settings.local.json"}}' | _spg); ec=$?
+assert_eq "FIRE secret-print-guard: head of settings.local.json → exit 2" "2" "$ec"
+assert_one_json_doc "PARSE: secret-print-guard Bash deny → ONE parseable hookSpecificOutput doc" "$sout" 'BLOCKED by secret-print-guard.py'
+sout=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x/.env.local"}}' | _spg); ec=$?
+assert_eq "FIRE secret-print-guard: Read of .env.local → exit 2" "2" "$ec"
+assert_one_json_doc "PARSE: secret-print-guard Read deny → ONE parseable hookSpecificOutput doc" "$sout" 'BLOCKED by secret-print-guard.py'
+sout=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"grep -c KEY .env.local; cat .env.example"}}' | _spg); ec=$?
+assert_eq "SAFE secret-print-guard: grep -c + a template → exit 0" "0" "$ec"
+assert_empty "SAFE secret-print-guard: grep -c + a template → empty stdout" "$sout"
+sout=$(printf '%s' 'not json' | _spg); ec=$?
+assert_eq "SAFE secret-print-guard: malformed payload fails open → exit 0" "0" "$ec"
+assert_empty "SAFE secret-print-guard: malformed payload → empty stdout" "$sout"
+unset -f _spg
+
 # ── FIRES LOG arms for lib/fires-log.sh (2026-09-13)
 # block-dangerous.sh and warn-large-tracker-read.sh DENIED and kept no record, so neither could be
 # calibrated. Each arm drives a REAL deny and demands exactly ONE record plus the arm that fired. Each call
@@ -2217,7 +2268,7 @@ assert_empty "SAFE ls -la → silent" "$out"
 # `rm -rf`s it, and a failed mktemp leaves `cd ""` resolving to the suite cwd — the shared repo.
 _hfl_fresh_root() {
   local d
-  d=$(cd "$(mktemp -d)" && pwd -P) || return 0
+  d=$(_fx_root) || return 0
   if [ -n "$d" ] && [ "$d" != "/" ] && [ -d "$d" ] && [ -z "$(ls -A "$d")" ]; then printf '%s' "$d"; fi
 }
 # _hfl_records <log>: "records=<N> arm=<a> sid=<s> agent_id=<g>", read off the LAST record: the whole verdict an
@@ -2511,7 +2562,7 @@ unset -f _pal_pl _pal_v _pal_n
 # guards share one obligation: an unconditional parse flag and an ABSENCE-keyed tripwire would let a
 # broken jq wave a destructive command through, in the one guard whose failure cannot be undone. The
 # flag requires rc=0 AND a non-empty extraction; these arms pin both directions.
-_bdjq_rig="$(cd "$(mktemp -d)" && pwd -P)"
+_bdjq_rig="$(_fx_root)"
 mkdir -p "$_bdjq_rig/bin"
 # Built from `command -v`, not absolute paths: the
 # absolute form silently skips a binary that is not at the literal path, which voids the arm quietly.
@@ -2623,7 +2674,7 @@ assert_eq "FIRE quoted ALLOW_PUSH mention + git push → exit 2 (marker only cou
 # VOID rather than red (a missing `stat` makes a marker check return false and read as "the finding
 # does not reproduce", one step from retracting a true finding). The control must still read 1
 # BEFORE any arm here is believed.
-_bpj_rig="$(cd "$(mktemp -d)" && pwd -P)"
+_bpj_rig="$(_fx_root)"
 mkdir -p "$_bpj_rig/bin"
 for _bpj_p in bash sh cat grep head sed dirname python3 date mkdir tr cut wc find rm awk ls basename sort uniq stat env printf; do
   _bpj_s=$(command -v "$_bpj_p" 2>/dev/null) && ln -sf "$_bpj_s" "$_bpj_rig/bin/$_bpj_p"
@@ -3001,7 +3052,7 @@ assert_eq "FIRE bash -c 'git push origin main' → exit 2 (quotes stripped befor
 # resolving the REAL worktree and the arm then measures production state while passing (a
 # vacuous control). Temp root canonicalised with `pwd -P` because `mktemp -d` returns the
 # symlinked /var spelling here.
-_pg_root=$(cd "$(mktemp -d)" && pwd -P)
+_pg_root=$(_fx_root)
 _pg_log="$_pg_root/.claude/logs/push-guard-fires.jsonl"
 echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | CLAUDE_PROJECT_DIR="$_pg_root" bash .claude/hooks/block-push-without-approval.sh >/dev/null 2>&1
 _pg_fired=$( [ -f "$_pg_log" ] && wc -l < "$_pg_log" | tr -d ' ' || echo 0 )
@@ -3504,7 +3555,7 @@ rm -rf "$tmparcroot"
 # generated rather than committed for the same reason the archive tier generates them: the arm keys
 # on `wc -c` alone, so a 200 KB fixture in the repo would buy nothing. Temp root canonicalised with
 # `pwd -P` (`mktemp -d` returns the symlinked /var spelling here).
-_reg_root=$(cd "$(mktemp -d)" && pwd -P); _reg="$_reg_root/skills/meta"; mkdir -p "$_reg"
+_reg_root=$(_fx_root); _reg="$_reg_root/skills/meta"; mkdir -p "$_reg"
 _regedit() { echo "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$1\"}}" | bash .claude/hooks/check-memory-size.sh 2>&1; }
 # FIRE: past the cap.
 yes 'line' | head -n 40200 > "$_reg/WATCH-TIER.md"                                   # 201,000 B
@@ -3560,7 +3611,7 @@ assert_empty "SILENT: a 201000 B WATCH-TIER.md OUTSIDE */skills/meta/ (path-keye
 # parts beside the written file against the shard cap. Fixture: a throwaway root carrying a STUB sweep
 # whose only job is to print the DUE NOW line, so the arms key on the hook's reading of that line and the
 # path → root derivation, never on the real register's state. The parts are tiny so no byte tier speaks.
-_wtp_root=$(cd "$(mktemp -d)" && pwd -P); _wtp="$_wtp_root/.claude/skills/meta"; mkdir -p "$_wtp" "$_wtp_root/scripts"
+_wtp_root=$(_fx_root); _wtp="$_wtp_root/.claude/skills/meta"; mkdir -p "$_wtp" "$_wtp_root/scripts"
 printf 'line\n' > "$_wtp/WATCH-TIER.md"
 printf 'line\n' > "$_wtp/WATCH-TIER-PART-01.md"
 mkdir -p "$_wtp_root/.claude" && cp -R .claude/hooks "$_wtp_root/.claude/"   # the hook runs only its OWN tree's sweep
@@ -3652,7 +3703,7 @@ assert_empty "SAFE byte-cap (24KB Write, under 24985) → silent allow" "$out"
 # MEMORY.md happening to quote a token the parked active-recall.md also carries (the 2026-10-13 >&2 fix
 # was caught only because a live row happened to quote one). stdout must stay EMPTY on this warn path; the DUP line
 # must still reach stderr. Red check: drop the ">&2" from the parked DUP echo -> one non-JSON stdout line.
-_cmb_root=$(cd "$(mktemp -d)" && pwd -P)
+_cmb_root=$(_fx_root)
 mkdir -p "$_cmb_root/.claude/rules" "$_cmb_root/.claude/project-memory"
 printf -- '---\npaths: [".claude/docs/rules-ARCHIVE/**"]\n---\n| row | about this session here |\n' > "$_cmb_root/.claude/rules/active-recall.md"
 python3 - "$_cmb_root" <<'PYCMB'
@@ -4242,7 +4293,7 @@ assert_tail_window_fits_band "FIRE read-guard: plan advised window FITS the band
 # controls both ways: real glob + EXISTING near-miss → 0 fires; MUTANT glob + EXISTING near-miss → fires;
 # MUTANT glob + NONEXISTENT path → still 0, which is the reading that proved the shipped arm blind.
 # `pwd -P` because `mktemp -d` returns the symlinked spelling and path-identity arms go dark under it.
-_NM_DIR="$(cd "$(mktemp -d)" && pwd -P)"
+_NM_DIR="$(_fx_root)"
 [ -n "$_NM_DIR" ] || fail "smoke fixture: mktemp -d gave nothing — the scope-skip control CANNOT fail"
 mkdir -p "$_NM_DIR/src"
 cp "$_BIG_PLAN" "$_NM_DIR/src/plans.md"
@@ -4684,7 +4735,7 @@ _nfl_none() {      # <fires-dir> <rc> <stdout> -> "rc=N stdout-bytes=N fires-log
 # fail-open as the guard's contract in a comment here; the arms below assert the refusal.
 # `bash` must be symlinked in too, or `env` cannot exec it and the arm reads rc=127 — a VOID reading
 # shaped exactly like an early exit (the THIRTEENTH vacuous-control way).
-_nfl_nojq=$(cd "$(mktemp -d)" && pwd -P)
+_nfl_nojq=$(_fx_root)
 for _nfl_b in bash sh cat grep head sed dirname python3 date mkdir tr cut wc find rm awk ls basename sort uniq stat; do
   _nfl_s=$(command -v "$_nfl_b" 2>/dev/null) && ln -sf "$_nfl_s" "$_nfl_nojq/$_nfl_b"
 done
@@ -4977,6 +5028,9 @@ assert_empty "SAFE git status → silent" "$out"
 # FIRE: `timeout` as the first token
 out=$(echo '{"tool_name":"Bash","tool_input":{"command":"timeout 120 node scripts/rules-trigger-firerate.mjs"}}' | MACOS_TIMEOUT_WARN_FORCE=1 bash .claude/hooks/pre-bash-wrapper-suggest.sh 2>&1)
 assert_contains "FIRE 'timeout 120 node …' → macOS no-timeout nudge" "$out" 'is not installed here (macOS dev has no coreutils)'
+# The suggested perl fallback must carry the trap's full `or die "exec $ARGV[0] failed…"`: a bare
+# `exec @ARGV` exits 0 with no output on a shell function such as rg (found in review).
+assert_contains "FIRE 'timeout …' → perl fallback names the failed exec" "$out" 'exec $ARGV[0] failed'
 # FIRE: `gtimeout` in command position after && (segment start)
 out=$(echo '{"tool_name":"Bash","tool_input":{"command":"cd /tmp && gtimeout 30 npm test"}}' | MACOS_TIMEOUT_WARN_FORCE=1 bash .claude/hooks/pre-bash-wrapper-suggest.sh 2>&1)
 assert_contains "FIRE '… && gtimeout 30 …' → macOS no-timeout nudge (gtimeout, segment)" "$out" "gtimeout"
@@ -5261,6 +5315,41 @@ if printf '%s' "$out" | grep -q "router-staleness"; then
 else
   pass "pre-commit router arm SAFE → silent"
 fi
+# CURRENT arm + its CONTROL.
+# The arm scans a `git archive` extract with no .git, so repoRelativeDir fell back to the absolute temp
+# path, every regenerated Rolling line differed from the router on disk, and EVERY router read STALE: the
+# FIRE arm above passed on that defect alone. Stage a router edit that keeps the router CURRENT (a preamble
+# line, which the regeneration carries verbatim): the hook must stay silent. The CONTROL runs a copy of
+# the hook with the `.git` marker line removed and must warn, which proves this arm can see the defect.
+# Head/tail, not `sed -i`: BSD and GNU disagree on its argument, and CI runs this file on Linux.
+RS_ROUTER="$RS_TMP/.claude/skills/saas-engineer/MEMORY.md"
+( cd "$RS_TMP" && git reset -q && git checkout -q -- .claude && rm -f note.txt \
+  && { head -1 "$RS_ROUTER" | sed 's/$/ (smoke edit)/'; tail -n +2 "$RS_ROUTER"; } > "$RS_ROUTER.new" \
+  && mv "$RS_ROUTER.new" "$RS_ROUTER" && git add .claude/skills/saas-engineer/MEMORY.md ) 2>/dev/null
+rsc_out=$(cd "$RS_TMP" && node scripts/memory-tier-split.mjs --scan-routers .claude/skills 2>/dev/null)
+assert_contains "pre-commit router arm CURRENT precondition: live scan of the edited router reads needs-attention=0" "$rsc_out" "needs-attention=0"
+rsc_out=$(cd "$RS_TMP" && git diff --cached --name-only)
+assert_eq "pre-commit router arm CURRENT precondition: exactly the router is staged" ".claude/skills/saas-engineer/MEMORY.md" "$rsc_out"
+rsc_out=$(cd "$RS_TMP" && bash "$RS_REPO/.githooks/pre-commit" 2>&1); rsc_ec=$?
+assert_eq "pre-commit router arm CURRENT (staged router, still current) → exit 0" "0" "$rsc_ec"
+if printf '%s' "$rsc_out" | grep -q "router-staleness warn-mode"; then
+  fail "pre-commit router arm CURRENT → warned on a current router (the archive-extract scan reads STALE again)"
+else
+  pass "pre-commit router arm CURRENT → silent"
+fi
+RS_NOMARK="$(mktemp "${TMPDIR:-/tmp}/rs-nomark.XXXXXX")"
+grep -vF 'mkdir -p "$RS_TMPD/.git"' "$RS_REPO/.githooks/pre-commit" > "$RS_NOMARK"
+if cmp -s "$RS_NOMARK" "$RS_REPO/.githooks/pre-commit"; then
+  fail "pre-commit router arm CONTROL → the .git marker line was not found in the hook, so the control removed nothing"
+else
+  rsc_out=$(cd "$RS_TMP" && bash "$RS_NOMARK" 2>&1)
+  if printf '%s' "$rsc_out" | grep -q "router-staleness warn-mode"; then
+    pass "pre-commit router arm CONTROL (hook without the .git marker) → warns on the same current router"
+  else
+    fail "pre-commit router arm CONTROL → no warn without the marker; the CURRENT arm cannot see the defect (or the scan no longer needs .git: retire the marker)"
+  fi
+fi
+rm -f "$RS_NOMARK"
 rm -rf "$RS_TMP"
 
 # --- the project-memory trigger ---
@@ -5282,7 +5371,7 @@ rm -rf "$RS_TMP"
 # what pins the `[^/.]` and `[^/]*` clauses of the hook's own pattern rather than the pattern's text.
 _pcm_env() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY "$@"; }
 _pcm_git() { _pcm_env git -C "$pcm_fx" -c init.defaultBranch=main -c user.email=smoke@local -c user.name=smoke "$@"; }
-pcm_fx="$(cd "$(mktemp -d)" && pwd -P)"
+pcm_fx="$(_fx_root)"
 pcm_real="$(cd "$REPO_ROOT" && pwd -P)"
 pcm_own=0
 pcm_pos="fixture refused (not a fresh empty dir outside REPO_ROOT)"
@@ -5497,7 +5586,7 @@ echo "=== .githooks/pre-commit count-line branches (a count-parse fix + its revi
 # test. Never quote a local 7/0 as a claim about a commit.
 _pcs_env() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u SKIP_SKILL_LINT -u SKIP_ROUTER_STALENESS_CHECK "$@"; }
 _pcs_git() { _pcs_env git -C "$pcs_fx" -c init.defaultBranch=main -c user.email=smoke@local -c user.name=smoke "$@"; }
-pcs_fx="$(cd "$(mktemp -d)" && pwd -P)"
+pcs_fx="$(_fx_root)"
 pcs_real="$(cd "$REPO_ROOT" && pwd -P)"
 pcs_own=0
 pcs_ready=0
@@ -5592,7 +5681,7 @@ echo "=== .githooks/pre-commit tsc gate (2026-09-18) ==="
 # ⚠️ The fixture copies the WORKING-TREE hook, not the blob at HEAD (same caveat as the count-line block).
 _tg_env() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u HOOK_FIRES_LOG_DIR -u SKIP_TSC_GATE -u SKIP_SKILL_LINT -u SKIP_ROUTER_STALENESS_CHECK CLAUDE_PROJECT_DIR="$tg_fx" "$@"; }
 _tg_git() { _tg_env git -C "$tg_fx" -c init.defaultBranch=main -c user.email=smoke@local -c user.name=smoke "$@"; }
-tg_fx="$(cd "$(mktemp -d)" && pwd -P)"
+tg_fx="$(_fx_root)"
 tg_real="$(cd "$REPO_ROOT" && pwd -P)"
 tg_own=0
 tg_ready=0
@@ -5762,8 +5851,9 @@ echo "=== agent-memory-brief-warn.sh (dispatch-plane memory-read nudge, 2026-08-
 # subagent_type -> additionalContext nudge; per-thread TTL dampener; fires ledger (synthetic
 # arms stamp themselves via AMBW_SMOKE=1 — the agent-dispatch-memory-guard fixture lesson).
 AMBW_TP="/tmp/smoke-ambw-$$.jsonl"
+AMBW_SID="smkambw$$t$(date +%s)"   # run-unique ledger sid (no dash: the hook logs ${SID%%-*}); the LEDGER arm below reads only this run's rows
 AMBW_MARKER=".claude/state/agent-memory-brief-smoke-ambw-$$-qa-expert.mark"   # the hook keys its marker on <transcript stem>-<agent>; a stem-only name here matched no cleanup and left ONE orphan per run since 2026-08-26 (245 in .claude/state at the fix)
-out=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"audit the flows"},"transcript_path":"%s"}' "$AMBW_TP" | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec=$?
+out=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"audit the flows"},"transcript_path":"%s"}' "$AMBW_TP" | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec=$?
 assert_eq "agent-memory-brief FIRE (no line, owns MEMORY) → exit 0" "0" "$ec"
 if printf '%s' "$out" | grep -q "AGENT-MEMORY BRIEF NUDGE"; then
   pass "agent-memory-brief FIRE → nudge emitted"
@@ -5774,17 +5864,17 @@ fi
 # thread+type and a re-run on the same transcript_path would capture SILENCE (EMPTY verdict),
 # which reads as a broken emitter rather than a working dampener.
 AMBW_PARSE_TP="/tmp/smoke-ambw-parse-$$.jsonl"
-sout=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"audit the flows"},"transcript_path":"%s"}' "$AMBW_PARSE_TP" | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null)
+sout=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"audit the flows"},"transcript_path":"%s"}' "$AMBW_PARSE_TP" | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null)
 assert_one_json_doc "PARSE: agent-memory-brief-warn.sh nudge arm → ONE parseable hookSpecificOutput doc, the agent's own MEMORY.md path survives" "$sout" '.claude/skills/qa-expert/MEMORY.md'
 rm -f ".claude/state/agent-memory-brief-smoke-ambw-parse-$$-qa-expert.mark"
-out2=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"second dispatch same wave"},"transcript_path":"%s"}' "$AMBW_TP" | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec2=$?
+out2=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"second dispatch same wave"},"transcript_path":"%s"}' "$AMBW_TP" | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec2=$?
 assert_eq "agent-memory-brief DAMPENER same-thread → exit 0" "0" "$ec2"
 assert_empty "agent-memory-brief DAMPENER same-thread → suppressed" "$out2"
 rm -f "$AMBW_MARKER"
-out3=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"Read your .claude/skills/qa-expert/MEMORY.md first, then audit"},"transcript_path":"/tmp/smoke-ambw-safe-$$.jsonl"}' | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec3=$?
+out3=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"Read your .claude/skills/qa-expert/MEMORY.md first, then audit"},"transcript_path":"/tmp/smoke-ambw-safe-$$.jsonl"}' | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec3=$?
 assert_eq "agent-memory-brief SAFE (line present) → exit 0" "0" "$ec3"
 assert_empty "agent-memory-brief SAFE (line present) → silent" "$out3"
-out4=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","prompt":"do a thing"},"transcript_path":"/tmp/smoke-ambw-nomem-$$.jsonl"}' | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec4=$?
+out4=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","prompt":"do a thing"},"transcript_path":"/tmp/smoke-ambw-nomem-$$.jsonl"}' | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec4=$?
 assert_eq "agent-memory-brief SAFE (type owns no MEMORY.md) → exit 0" "0" "$ec4"
 assert_empty "agent-memory-brief SAFE (no MEMORY.md) → silent" "$out4"
 out5=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"audit"},"transcript_path":"/tmp/smoke-ambw-skip-$$.jsonl"}' | SKIP_AGENT_MEMORY_BRIEF_WARN=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec5=$?
@@ -5792,11 +5882,11 @@ assert_eq "agent-memory-brief SKIP escape → exit 0" "0" "$ec5"
 assert_empty "agent-memory-brief SKIP escape → silent" "$out5"
 # RED CONTROLS for the PATH predicate (the phrase key once nudged a compliant
 # backtick-form brief). The key is the agent's OWN family path in any spelling.
-out6=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"Read `.claude/skills/qa-expert/MEMORY.md` first, then audit"},"transcript_path":"/tmp/smoke-ambw-bt-$$.jsonl"}' | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec6=$?
+out6=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"Read `.claude/skills/qa-expert/MEMORY.md` first, then audit"},"transcript_path":"/tmp/smoke-ambw-bt-$$.jsonl"}' | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec6=$?
 assert_eq "agent-memory-brief SAFE (backtick-quoted path) → exit 0" "0" "$ec6"
 assert_empty "agent-memory-brief SAFE (backtick-quoted path) → silent — the live false-fire class" "$out6"
 AMBW_WRONG_TP="/tmp/smoke-ambw-wrong-$$.jsonl"   # expanded — a literal $$ here left a marker no cleanup matched, TTL-damping the NEXT run (caught 2026-08-26, consecutive-run red)
-out7=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"Read .claude/skills/uncle-bob/MEMORY.md first"},"transcript_path":"%s"}' "$AMBW_WRONG_TP" | AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec7=$?
+out7=$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"qa-expert","prompt":"Read .claude/skills/uncle-bob/MEMORY.md first"},"transcript_path":"%s"}' "$AMBW_WRONG_TP" | CLAUDE_CODE_SESSION_ID="$AMBW_SID" AMBW_SMOKE=1 bash .claude/hooks/agent-memory-brief-warn.sh 2>/dev/null); ec7=$?
 assert_eq "agent-memory-brief FIRE (names ANOTHER type's path) → exit 0" "0" "$ec7"
 if printf '%s' "$out7" | grep -q "AGENT-MEMORY BRIEF NUDGE"; then
   pass "agent-memory-brief FIRE (another type's path) → nudges — key is type-specific"
@@ -5805,10 +5895,13 @@ else
 fi
 rm -f "$AMBW_MARKER" ".claude/state/agent-memory-brief-smoke-ambw-wrong-$$-qa-expert.mark"
 # LEDGER: every memory-owning dispatch logs haspath + fired (the paired keep/kill key needs both).
-if tail -3 .claude/logs/agent-memory-brief-fires.jsonl 2>/dev/null | grep -q '"haspath":1,"fired":0' && tail -3 .claude/logs/agent-memory-brief-fires.jsonl | grep -q '"haspath":0,"fired":1'; then
+# Keyed on this run's sid, never a positional tail of the fleet-shared ledger (a peer's append between the
+# writes and this read made `tail -3` pass or fail by chance).
+_ambw_rows=$(grep -F "\"sid\":\"$AMBW_SID\"" .claude/logs/agent-memory-brief-fires.jsonl 2>/dev/null)
+if printf '%s\n' "$_ambw_rows" | grep -q '"haspath":1,"fired":0' && printf '%s\n' "$_ambw_rows" | grep -q '"haspath":0,"fired":1'; then
   pass "agent-memory-brief ledger carries haspath+fired for both arms"
 else
-  fail "agent-memory-brief ledger missing haspath/fired fields (got: $(tail -2 .claude/logs/agent-memory-brief-fires.jsonl 2>/dev/null | tr '\n' ' '))"
+  fail "agent-memory-brief ledger missing haspath/fired fields (sid $AMBW_SID, got: $(printf '%s' "$_ambw_rows" | tr '\n' ' '))"
 fi
 
 echo ""
@@ -6060,7 +6153,7 @@ while IFS=$'\t' read -r whook wevent wmatcher; do
     (.hooks[$e] // [])
     | map(select((.matcher // "") == $m))
     | map(.hooks[]? | select(.type=="command") | .command)
-    | map(select(test("hooks/" + $h + "\\.sh")))
+    | map(select(test("hooks/" + $h + "\\.(sh|py)")))
     | length' .claude/settings.json 2>/dev/null)
   if [[ "$present" == "1" ]]; then
     pass "wiring pinned: $whook → $wevent/${wmatcher:-（matcher-less）}"
@@ -6472,7 +6565,7 @@ _hf_lib="$REPO_ROOT/scripts/lib/hooks-dirt-fingerprint.sh"
 if bash -n "$_hf_lib" 2>/dev/null; then pass "hooks-fingerprint: lib parses"; else fail "hooks-fingerprint: lib does not parse"; fi
 _hf_env() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
   -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX "$@"; }
-_hf_fx="$(cd "$(mktemp -d)" && pwd -P)"; _hf_real="$(cd "$REPO_ROOT" && pwd -P)"
+_hf_fx="$(_fx_root)"; _hf_real="$(cd "$REPO_ROOT" && pwd -P)"
 _hf_git() { _hf_env git -C "$_hf_fx" -c init.defaultBranch=main -c user.email=smoke@local -c user.name=smoke -c commit.gpgsign=false "$@"; }
 _hf() { _hf_env bash -c 'source "$1"; hooks_fingerprint "$2" "$3"' _ "$_hf_lib" "$_hf_fx" "$1" 2>/dev/null; }
 if [ -n "$_hf_fx" ] && [ -d "$_hf_fx" ] && [ -z "$(ls -A "$_hf_fx")" ] && [ "${_hf_fx#"$_hf_real"}" = "$_hf_fx" ] \
@@ -6504,7 +6597,7 @@ assert_eq "hooks-fingerprint: the old 'any dirt under .claude/hooks/ = failed' t
 # hooks-fingerprint SCOPE + failure contract: the arms above edit only INSIDE .claude/hooks/,
 # so a lib that diffs the whole repo (every peer edit anywhere = ISOLATION FAILED, the founding defect one directory
 # wider) passed all of them, and only the diff call's failure was armed. Sourced under the matrix's own options.
-_hs_fx="$(cd "$(mktemp -d)" && pwd -P)"
+_hs_fx="$(_fx_root)"
 _hs_git() { _hf_env git -C "$_hs_fx" -c init.defaultBranch=main -c user.email=smoke@local -c user.name=smoke -c commit.gpgsign=false "$@"; }
 _hs() { _hf_env bash -c 'set -uo pipefail; source "$1"; hooks_fingerprint "$2" "$3"' _ "$_hf_lib" "$_hs_fx" "$1" 2>/dev/null; }
 if [ -n "$_hs_fx" ] && [ -d "$_hs_fx" ] && [ -z "$(ls -A "$_hs_fx")" ] && [ "${_hs_fx#"$_hf_real"}" = "$_hs_fx" ] \
@@ -6533,7 +6626,7 @@ fi
 # this suite with it set, and inherited it would make the copy skip the very block these arms drive.
 _hi_git() { _hf_env git -C "$_hi_fx" -c init.defaultBranch=main -c user.email=smoke@local -c user.name=smoke -c commit.gpgsign=false "$@"; }
 _hi_run() {  # $1 = clean | predirt | breach | loaddeath | precheck | bypass -> "rc=<n> wt=<worktrees left>", then the output
-  _hi_fx="$(cd "$(mktemp -d)" && pwd -P)"
+  _hi_fx="$(_fx_root)"
   if [ -z "$_hi_fx" ] || [ ! -d "$_hi_fx" ] || [ -n "$(ls -A "$_hi_fx")" ] || [ "${_hi_fx#"$_hf_real"}" != "$_hi_fx" ] \
      || ! _hi_git init -q || [ "$(_hi_git rev-parse --absolute-git-dir)" != "$_hi_fx/.git" ]; then echo "rc=REFUSED"; return 0; fi
   mkdir -p "$_hi_fx/scripts/lib" "$_hi_fx/.claude/hooks"
@@ -6782,13 +6875,13 @@ _pc_with=$(CLAUDE_CODE_SESSION_ID="$_pc_sid" node scripts/wrap-reconcile.mjs 2>&
 rm -f "$_pc_marker"
 _pc_without=$(CLAUDE_CODE_SESSION_ID="$_pc_sid" node scripts/wrap-reconcile.mjs 2>&1 || true)
 
-if echo "$_pc_with" | grep -q " PENDING"; then
+if echo "$_pc_with" | grep -q "POST-COMPACT PENDING"; then
   pass "wrap-reconcile REPORTS an uncleared post-compact marker"
 else
   fail "wrap-reconcile is BLIND to an uncleared post-compact marker — /wrap can print ✅ with the gate unrun"
 fi
-if echo "$_pc_without" | grep -q " PENDING"; then
-  fail "wrap-reconcile reports PENDING with NO marker present — the check is unconditional, not a check"
+if echo "$_pc_without" | grep -q "POST-COMPACT PENDING"; then
+  fail "wrap-reconcile reports POST-COMPACT PENDING with NO marker present — the check is unconditional, not a check"
 else
   pass "wrap-reconcile is silent when no marker exists (the assertion discriminates)"
 fi
@@ -6814,12 +6907,12 @@ rm -f "$_pc_marker"
 _pc_json_clear=$(CLAUDE_CODE_SESSION_ID="$_pc_sid" WRAP_RECONCILE_SMOKE_SKIP=step-7h,step-zz-stale node scripts/wrap-reconcile.mjs --json --transcript "$_pc_tx" 2>&1 || true)
 rm -rf "$(dirname "$_pc_tx")" 2>/dev/null
 
-if echo "$_pc_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit((j.findings||[]).some(f=>/ PENDING/.test(f))?0:1)}catch{process.exit(1)}})'; then
+if echo "$_pc_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit((j.findings||[]).some(f=>/POST-COMPACT PENDING/.test(f))?0:1)}catch{process.exit(1)}})'; then
   pass "an uncleared marker enters findings[] — it BLOCKS the ✅, not merely prints"
 else
   fail "the marker warning prints but never enters findings[] — /wrap can still reach ✅ with the gate unrun (wired-but-inert)"
 fi
-if echo "$_pc_json_clear" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit((j.findings||[]).some(f=>/ PENDING/.test(f))?1:0)}catch{process.exit(1)}})'; then
+if echo "$_pc_json_clear" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.exit((j.findings||[]).some(f=>/POST-COMPACT PENDING/.test(f))?1:0)}catch{process.exit(1)}})'; then
   pass "no marker → no post-compact finding (the block discriminates)"
 else
   fail "post-compact finding is pushed with NO marker present — unconditional, not a gate"
@@ -6901,7 +6994,7 @@ unset _pcgate_p _pcgate_c _pcgate_n _pcgate_spec
 # our own `compact-save.sh` (`> "$marker"` truncates first, `|| true` swallows a mid-write kill during
 # a compaction) — silently disarmed the gate while the marker sat on disk.
 : > "$_pc_marker"
-if CLAUDE_CODE_SESSION_ID="$_pc_sid" node scripts/wrap-reconcile.mjs 2>&1 | grep -q " PENDING"; then
+if CLAUDE_CODE_SESSION_ID="$_pc_sid" node scripts/wrap-reconcile.mjs 2>&1 | grep -q "POST-COMPACT PENDING"; then
   pass "an EMPTY (0-byte) marker still fires the gate — presence, not content-truthiness"
 else
   fail "a 0-byte marker DISARMS the gate — ✅ reachable with the marker on disk"
@@ -6916,7 +7009,7 @@ fi
 # NON-ROOT CWD: the path must anchor to the repo, not the caller's cwd. A hook's cwd is not
 # guaranteed, and this suite runs from root — so only an explicit `cd` can catch it.
 printf 'trigger=auto focus=no\n' > "$_pc_marker"
-if ( cd scripts && CLAUDE_CODE_SESSION_ID="$_pc_sid" node wrap-reconcile.mjs 2>&1 | grep -q " PENDING" ); then
+if ( cd scripts && CLAUDE_CODE_SESSION_ID="$_pc_sid" node wrap-reconcile.mjs 2>&1 | grep -q "POST-COMPACT PENDING" ); then
   pass "gate fires from a NON-ROOT cwd (marker path anchored to the repo, not \$PWD)"
 else
   fail "gate is BLIND from a non-root cwd — cwd-relative marker path"
@@ -6949,6 +7042,7 @@ for f in .claude/agents/*.md; do
   case "$basename" in
     _*) continue ;;          # skip template/shared files like _agent-primer.md
     external-*) continue ;;  # skip external-system experts (different MEMORY pattern)
+    general-purpose.md) continue ;;  # a replaced harness built-in (BUILTIN_AGENT_OVERRIDES), not an expert: no MEMORY to self-persist
   esac
   if ! grep -q "DO NOT call Edit" "$f" 2>/dev/null; then
     missing_clause=$((missing_clause+1))
@@ -6989,6 +7083,196 @@ fi
 if [[ "$sm_st_rc" -ne 0 || "$sm_st_n" -lt 55 ]]; then
   printf '%s\n' "$sm_st_out" | tail -20 | sed 's/^/    | /'
 fi
+
+echo ""
+# pre-push clears the inherited git location before any gate: the hook's own `set` + `unset` lines, then a
+# self-test-shaped `git init` in a throwaway cwd, under the GIT_DIR git exports from a LINKED worktree. The fixture's
+# SHARED config must stay non-bare; delete the unset line and this reads unset-lines=0 shared-bare=true throwaway=none.
+_ppu=$(_fx_root); _ppu_got=fixture-failed
+if _rlg_git "$_ppu" -c init.defaultBranch=main init -q m >/dev/null 2>&1 \
+  && _rlg_git "$_ppu/m" -c user.name=t -c user.email=t@t commit -q --allow-empty -m b >/dev/null 2>&1 \
+  && _rlg_git "$_ppu/m" worktree add -q "$_ppu/wt" -b w >/dev/null 2>&1 && mkdir -p "$_ppu/t"; then
+  { echo 'set -euo pipefail'; grep -E '^unset GIT_DIR ' .githooks/pre-push; echo 'git init -q'; } > "$_ppu/pp.sh"
+  ( cd "$_ppu/t" && GIT_DIR="$_ppu/m/.git/worktrees/wt" /bin/bash "$_ppu/pp.sh" >/dev/null 2>&1 )
+  _ppu_got="unset-lines=$(grep -cE '^unset GIT_DIR ' .githooks/pre-push) shared-bare=$(_rlg_git "$_ppu/m" config core.bare) throwaway=$(test -d "$_ppu/t/.git" && echo repo || echo none)"
+fi
+assert_eq "pre-push: a self-test git init under a linked worktree's GIT_DIR leaves the shared config non-bare" "unset-lines=1 shared-bare=false throwaway=repo" "$_ppu_got"
+rm -rf "$_ppu"
+
+echo ""
+echo "=== worktree-reap-sweep.sh (SessionStart: at most one agent-worktree-reap.py --apply an hour across all sessions, started detached; /wrap runs it with --now; 2026-11-14) ==="
+if smoke_section .claude/hooks/worktree-reap-sweep.sh "worktree-reap-sweep.sh"; then
+# The hook acts on the checkout ITS OWN FILE sits in (two folders up), never on CLAUDE_PROJECT_DIR or the cwd.
+# So every arm runs a COPY of it inside a throwaway repo whose scripts/agent-worktree-reap.py is the stub
+# fixture (.claude/hooks/fixtures/worktree-reap-sweep-stub-reaper.py: it records that it ran and removes
+# nothing). No arm starts the reaper at its real path or on this repo: this section never executes the hook at
+# its real path, and the one TIE arm at the end runs a COPY of the real reaper inside its own throwaway repo.
+# The launch is DETACHED, so the stub's line lands a moment after the hook returns: a count that must RISE
+# is read after _wrs_settle (wait for it), one that must NOT is read after _wrs_quiet. The counts are
+# cumulative, so a stray launch that lands late still reds the next arm.
+_wrs_fx=$(_fx_root)
+_wrs_hook="$_wrs_fx/.claude/hooks/worktree-reap-sweep.sh"
+_wrs_st="$_wrs_fx/.claude/state"
+_wrs_log="$_wrs_fx/.claude/logs/worktree-reap-sweep.log"
+_wrs_g() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY git -C "$_wrs_fx" -c user.email=t@t -c user.name=t "$@"; }
+mkdir -p "$_wrs_fx/.claude/hooks" "$_wrs_fx/scripts"
+cp .claude/hooks/worktree-reap-sweep.sh "$_wrs_hook"
+cp .claude/hooks/fixtures/worktree-reap-sweep-stub-reaper.py "$_wrs_fx/scripts/agent-worktree-reap.py"
+printf '.claude/state/\n.claude/logs/\nran.log\nlinked/\nslowbin/\nheld\n' > "$_wrs_fx/.gitignore"
+_wrs_g init -q -b dev >/dev/null 2>&1 && _wrs_g add -A >/dev/null 2>&1 && _wrs_g commit -q -m base >/dev/null 2>&1 && _wrs_g worktree add -q --detach "$_wrs_fx/linked" dev >/dev/null 2>&1
+_wrs_count() { local n=0; [ -f "$_wrs_fx/ran.log" ] && n=$(wc -l < "$_wrs_fx/ran.log" | tr -d ' '); printf '%s' "${n:-0}"; }
+_wrs_settle() { local i=0; while [ "$(_wrs_count)" -lt "$1" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done; }
+_wrs_quiet() { sleep 0.5; }
+_wrs_stale() { printf '%s\n' "$(( $(date +%s) - 3601 ))" > "$_wrs_st/worktree-reap-sweep.stamp"; }
+_wrs_rcs=""
+# One SessionStart: the payload on stdin, extra environment as arguments; stdout and rc are kept.
+_wrs_call() { _wrs_o=$(printf '%s' '{"session_id":"wrssmoke-0000","source":"startup","hook_event_name":"SessionStart"}' | env "$@" /bin/bash "$_wrs_hook" 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"; }
+_wrs_has() { [ -e "$1" ] && echo yes || echo no; }
+# The fixture verdict is asserted on its own line and the arms run only on a built fixture: an arm that expects
+# "nothing starts" would pass over a broken one.
+_wrs_ready=no
+[ -f "$_wrs_fx/linked/.claude/hooks/worktree-reap-sweep.sh" ] && cmp -s .claude/hooks/fixtures/worktree-reap-sweep-stub-reaper.py "$_wrs_fx/scripts/agent-worktree-reap.py" && _wrs_ready=yes
+assert_eq "sweep fixture: a throwaway repo holding the hook copy, the stub reaper and a linked worktree (git init, commit, worktree add)" "yes" "$_wrs_ready"
+if [ "$_wrs_ready" = "yes" ]; then
+  # -- the launch: once, detached, logged, silent --
+  _wrs_call WRS_STUB_SLEEP=2; _wrs_settle 1
+  assert_eq "FIRE: the first SessionStart (no stamp yet) starts the reaper once" "1" "$(_wrs_count)"
+  assert_contains "FIRE: ...as agent-worktree-reap.py --apply --session-copies, from the repo root, with no GIT_DIR" "$(cat "$_wrs_fx/ran.log" 2>/dev/null)" "ran args=--apply --session-copies GIT_DIR=<unset> cwd=$_wrs_fx"
+  assert_contains "FIRE: the run opens its block in .claude/logs/worktree-reap-sweep.log" "$(cat "$_wrs_log" 2>/dev/null)" "sweep start (hourly) pid="
+  assert_eq "SAFE: the hook had returned while the reaper was still running (detached, never waited for)" "0" "$(grep -c -F ' sweep end ' "$_wrs_log" 2>/dev/null)"
+  assert_empty "SAFE: a SessionStart launch prints nothing (its stdout would go into the context)" "$_wrs_o"
+  _wrs_i=0; while ! grep -q -F ' sweep end ' "$_wrs_log" 2>/dev/null && [ "$_wrs_i" -lt 80 ]; do sleep 0.1; _wrs_i=$((_wrs_i+1)); done
+  assert_contains "FIRE: the log gets the reaper's own summary line" "$(cat "$_wrs_log" 2>/dev/null)" "Removed 1 worktree(s), 2.1 GB freed."
+  assert_contains "FIRE: ...and the run's exit code on its end line" "$(cat "$_wrs_log" 2>/dev/null)" "sweep end rc=0 pid="
+  # -- the hourly rate limit, one stamp for the whole fleet --
+  _wrs_call; _wrs_quiet
+  assert_eq "SAFE: a second SessionStart within the hour starts nothing (the stamp of the first)" "1" "$(_wrs_count)"
+  printf '%s\n' "$(( $(date +%s) - 3590 ))" > "$_wrs_st/worktree-reap-sweep.stamp"; _wrs_call; _wrs_quiet
+  assert_eq "SAFE: a stamp 3590 s old is still inside the hour → nothing starts" "1" "$(_wrs_count)"
+  _wrs_stale; _wrs_t0=$(date +%s); _wrs_call; _wrs_settle 2
+  assert_eq "FIRE: a stamp 3601 s old → the next SessionStart starts the reaper again" "2" "$(_wrs_count)"
+  assert_eq "FIRE: ...and that launch rewrites the stamp to now" "yes" "$([ "$(cat "$_wrs_st/worktree-reap-sweep.stamp" 2>/dev/null)" -ge "$_wrs_t0" ] 2>/dev/null && echo yes || echo no)"
+  printf 'not-a-number\n' > "$_wrs_st/worktree-reap-sweep.stamp"; _wrs_call; _wrs_settle 3
+  assert_eq "FIRE: a stamp that is not a number is no rate limit → the reaper starts (and the stamp is rewritten)" "3" "$(_wrs_count)"
+  # -- the lock: two sessions starting together launch once --
+  # The launch lock is a kernel lock (flock) on worktree-reap-sweep.flock. The holder below takes a SHARED lock
+  # on it: a shared hold refuses only an EXCLUSIVE request, so this arm is red both when the hook takes no lock
+  # and when it takes a shared one (two starts would then hold it together, and both would launch).
+  _wrs_stale; python3 -c 'import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644); fcntl.flock(fd, fcntl.LOCK_SH); open(sys.argv[2], "w").close(); time.sleep(60)' "$_wrs_st/worktree-reap-sweep.flock" "$_wrs_fx/held" & _wrs_holder=$!
+  _wrs_i=0; while [ ! -f "$_wrs_fx/held" ] && [ "$_wrs_i" -lt 50 ]; do sleep 0.1; _wrs_i=$((_wrs_i+1)); done
+  _wrs_call; _wrs_quiet
+  assert_eq "SAFE: another process holds the launch lock (holder ready | launches) → nothing starts" "yes|3" "$(_wrs_has "$_wrs_fx/held")|$(_wrs_count)"
+  kill -KILL "$_wrs_holder" 2>/dev/null; wait "$_wrs_holder" 2>/dev/null
+  _wrs_call; _wrs_settle 4
+  assert_eq "FIRE: the holder died holding the lock (SIGKILL) → the kernel released it, and the next start launches at once (no stale lock to wait out)" "4" "$(_wrs_count)"
+  # The stamp is read AGAIN inside the lock. A slow `git` (first on PATH for one hook only) holds that hook
+  # between its first stamp read and the lock; meanwhile a second hook launches and releases the lock.
+  mkdir -p "$_wrs_fx/slowbin"
+  printf '#!/bin/bash\n: > "%s/slowbin/reached"\nsleep 1\nexec "%s" "$@"\n' "$_wrs_fx" "$(command -v git)" > "$_wrs_fx/slowbin/git"; chmod 755 "$_wrs_fx/slowbin/git"
+  _wrs_stale
+  ( printf '{}' | env PATH="$_wrs_fx/slowbin:$PATH" /bin/bash "$_wrs_hook" >/dev/null 2>&1 ) & _wrs_slow=$!
+  _wrs_i=0; while [ ! -f "$_wrs_fx/slowbin/reached" ] && [ "$_wrs_i" -lt 50 ]; do sleep 0.1; _wrs_i=$((_wrs_i+1)); done
+  _wrs_call; wait "$_wrs_slow"; _wrs_settle 5; _wrs_quiet
+  assert_eq "SAFE: a session that read the stale stamp and got the lock only after another one launched reads the stamp again → one launch, not two" "yes|5" "$(_wrs_has "$_wrs_fx/slowbin/reached")|$(_wrs_count)"
+  _wrs_stale; _wrs_pids=""
+  for _wrs_i in 1 2 3 4 5 6 7 8; do ( printf '{}' | /bin/bash "$_wrs_hook" >/dev/null 2>&1 ) & _wrs_pids="$_wrs_pids $!"; done
+  wait $_wrs_pids; _wrs_settle 6; _wrs_quiet
+  assert_eq "SAFE: eight sessions starting at the same moment launch the reaper once" "6" "$(_wrs_count)"
+  # -- only from the main checkout; the git location variables are dropped --
+  _wrs_lo=$(printf '{}' | /bin/bash "$_wrs_fx/linked/.claude/hooks/worktree-reap-sweep.sh" 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"; _wrs_quiet
+  assert_eq "SAFE: the hook copy inside a LINKED worktree starts nothing and writes no state there (stdout | ran.log | state folder)" "|no|no" "$_wrs_lo|$(_wrs_has "$_wrs_fx/linked/ran.log")|$(_wrs_has "$_wrs_fx/linked/.claude/state")"
+  assert_eq "SAFE: ...and nothing starts in the main checkout either" "6" "$(_wrs_count)"
+  _wrs_lo=$(/bin/bash "$_wrs_fx/linked/.claude/hooks/worktree-reap-sweep.sh" --now </dev/null 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"
+  assert_contains "FIRE: --now inside a linked worktree says why it did nothing" "$_wrs_lo" "a linked worktree; the sweep runs only from the main checkout"
+  _wrs_stale; _wrs_call GIT_DIR="$_wrs_fx/.git/worktrees/linked"; _wrs_settle 7
+  assert_eq "FIRE: an inherited GIT_DIR that names a linked worktree does not make the main checkout read as one → the reaper starts" "7" "$(_wrs_count)"
+  assert_contains "SAFE: ...and the reaper does not inherit that GIT_DIR" "$(tail -1 "$_wrs_fx/ran.log" 2>/dev/null)" "GIT_DIR=<unset>"
+  # -- the escape, and an unattended one-shot run --
+  _wrs_stale; _wrs_call SKIP_WORKTREE_REAP_SWEEP=1; _wrs_quiet
+  assert_eq "SAFE: SKIP_WORKTREE_REAP_SWEEP=1 with a stale stamp → nothing starts" "7" "$(_wrs_count)"
+  _wrs_call CLAUDE_CODE_SESSION_ATTENDED=0; _wrs_quiet
+  assert_eq "SAFE: an unattended one-shot run (CLAUDE_CODE_SESSION_ATTENDED=0) with a stale stamp → nothing starts" "7" "$(_wrs_count)"
+  _wrs_call CLAUDE_CODE_SESSION_ATTENDED=0 CLAUDE_CODE_SESSION_KIND=bg; _wrs_settle 8
+  assert_eq "FIRE: a background daemon session (ATTENDED=0, KIND=bg) is not a one-shot → the reaper starts" "8" "$(_wrs_count)"
+  # -- --now (the /wrap step): ignores the stamp, waits, prints the summary, never fails --
+  _wrs_no=$(env WRS_STUB_RC=1 WRS_STUB_SESSION_ROWS=1 /bin/bash "$_wrs_hook" --now </dev/null 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"
+  assert_eq "FIRE: --now ignores the hourly stamp (written a moment ago) and has run the reaper by the time it returns" "9" "$(_wrs_count)"
+  assert_contains "FIRE: --now prints the reaper's summary line" "$_wrs_no" "worktree-reap-sweep: 7 worktree folder(s): 1 SAFE-SAVED, 3 KEEP, 1 SKIPPED, 2 FAILED. SAFE-SAVED hold 2.1 GB."
+  assert_contains "FIRE: --now lists a helper copy that stayed, with the reaper's reason (what fails a check is listed for the owner)" "$_wrs_no" "worktree-reap-sweep: KEEP  agent-young  2.1 GB  last change 3.0h ago (under 24.0h, may be a running agent)"
+  assert_contains "FIRE: --now lists a copy SKIPPED by the re-read (it changed since the listing), for the owner" "$_wrs_no" "worktree-reap-sweep: SKIPPED  agent-woke  2.1 GB  changed since the listing"
+  assert_contains "FIRE: --now lists a copy whose removal FAILED, for the owner" "$_wrs_no" "worktree-reap-sweep: FAILED  agent-stuck  2.1 GB  git worktree remove --force failed"
+  assert_contains "FIRE: --now lists a session copy whose removal FAILED (--session-copies), for the owner" "$_wrs_no" "worktree-reap-sweep: FAILED  bbbbbbbb/wt-done  2.2 GB  git worktree remove --force failed"
+  _wrs_sid="aaaa""aaaa"   # the stub reaper's fixture session id, built from parts so no session-id-shaped literal stands here
+  assert_not_contains "SAFE: --now does not list a session copy KEPT for its age or its live session (routine; the summary counts it)" "$_wrs_no" "${_wrs_sid}/wt-live"
+  assert_contains "FIRE: --now prints the reaper's Live session line (copies a session that has not ended keeps)" "$_wrs_no" "worktree-reap-sweep: Live session ${_wrs_sid}: 1 copy, the least recently used one last used 5.0 days ago"
+  assert_not_contains "SAFE: with 4 copies that stayed (under the cap of 12) --now prints no line counting the rest" "$_wrs_no" "more copies stayed"
+  assert_not_contains "SAFE: --now does not list a session's own wt-* worktree (never reaped, so never news)" "$_wrs_no" "wt-sess"
+  assert_not_contains "SAFE: --now does not list a copy that was removed as one that stayed" "$_wrs_no" "agent-old"
+  assert_contains "FIRE: --now prints what was removed" "$_wrs_no" "worktree-reap-sweep: Removed 1 worktree(s), 2.1 GB freed."
+  assert_contains "FIRE: --now prints the reaper's exit code (1 here) and still exits 0 itself, so it never blocks the wrap" "$_wrs_no|hook rc=$_wrs_rc" "sweep end rc=1"
+  assert_contains "SAFE: ...the hook's own exit code beside it" "$_wrs_no|hook rc=$_wrs_rc" "|hook rc=0"
+  _wrs_no=$(env SKIP_WORKTREE_REAP_SWEEP=1 /bin/bash "$_wrs_hook" --now </dev/null 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"
+  assert_contains "SAFE: --now under SKIP_WORKTREE_REAP_SWEEP=1 says it was skipped" "$_wrs_no" "skipped (SKIP_WORKTREE_REAP_SWEEP=1)"
+  assert_eq "SAFE: ...and starts nothing" "9" "$(_wrs_count)"
+  # --now is an explicit ask, so it runs in an unattended one-shot session too (the hourly start does not, above).
+  # The same call has 14 copies stay (the stub adds 11 KEEP rows): --now lists the first 12 and counts the rest.
+  _wrs_no=$(env CLAUDE_CODE_SESSION_ATTENDED=0 WRS_STUB_EXTRA_KEEP=11 /bin/bash "$_wrs_hook" --now </dev/null 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"
+  assert_eq "FIRE: --now in an unattended one-shot run (CLAUDE_CODE_SESSION_ATTENDED=0) still runs the reaper (an explicit ask)" "10" "$(_wrs_count)"
+  assert_eq "FIRE: with 14 copies that stayed, --now lists the first 12 (listed | KEEP | SKIPPED | FAILED)" "12|10|1|1" "$(printf '%s\n' "$_wrs_no" | grep -c -E '^worktree-reap-sweep: (KEEP|SKIPPED|FAILED)  agent-')|$(printf '%s\n' "$_wrs_no" | grep -c -F 'worktree-reap-sweep: KEEP  agent-')|$(printf '%s\n' "$_wrs_no" | grep -c -F 'worktree-reap-sweep: SKIPPED  agent-')|$(printf '%s\n' "$_wrs_no" | grep -c -F 'worktree-reap-sweep: FAILED  agent-')"
+  assert_contains "FIRE: ...and counts the other 2 on one line that points at the log" "$_wrs_no" "worktree-reap-sweep: (2 more copies stayed; each is in the log with its reason)"
+  assert_contains "FIRE: ...and still prints the reaper's summary line, which counts all of them" "$_wrs_no" "worktree-reap-sweep: 16 worktree folder(s): 1 SAFE-SAVED, 13 KEEP, 1 SKIPPED, 1 FAILED."
+  # -- no lock or no rate limit, no run; and it never fails the SessionStart --
+  # The stamp is fresh here (the --now above wrote it), so only the failed lock stands between this --now and a launch.
+  rm -f "$_wrs_st/worktree-reap-sweep.flock"; mkdir "$_wrs_st/worktree-reap-sweep.flock"
+  _wrs_no=$(/bin/bash "$_wrs_hook" --now </dev/null 2>/dev/null); _wrs_rc=$?; _wrs_rcs="$_wrs_rcs $_wrs_rc"; _wrs_quiet
+  assert_eq "SAFE: a launch lock that cannot be opened (its path is a folder) → nothing starts, even for --now over a fresh stamp, and --now says why (launches | stdout)" "10|worktree-reap-sweep: nothing done (the launch lock or the stamp could not be written, so there is no rate limit to run under)" "$(_wrs_count)|$_wrs_no"
+  rmdir "$_wrs_st/worktree-reap-sweep.flock"
+  rm -f "$_wrs_st/worktree-reap-sweep.stamp"; mkdir "$_wrs_st/worktree-reap-sweep.stamp"; _wrs_call; _wrs_quiet
+  assert_eq "SAFE: a stamp that cannot be written (its path is a folder) → nothing starts: no rate limit, no run" "10" "$(_wrs_count)"
+  rm -rf "$_wrs_st/worktree-reap-sweep.stamp"; mv "$_wrs_fx/scripts/agent-worktree-reap.py" "$_wrs_fx/scripts/agent-worktree-reap.py.away"; _wrs_call; _wrs_quiet
+  assert_eq "SAFE: no reaper in the checkout → nothing starts, nothing printed, no stamp written" "10||no" "$(_wrs_count)|$_wrs_o|$(_wrs_has "$_wrs_st/worktree-reap-sweep.stamp")"
+  mv "$_wrs_fx/scripts/agent-worktree-reap.py.away" "$_wrs_fx/scripts/agent-worktree-reap.py"
+  # -- a stamp from the future: without the check, one clock step backwards stops every sweep until the clock catches up --
+  printf '%s\n' "$(( $(date +%s) + 86400 ))" > "$_wrs_st/worktree-reap-sweep.stamp"; _wrs_call; _wrs_settle 11
+  assert_eq "FIRE: a stamp from the future (a clock set back) is not fresh → the reaper starts, and the stamp is rewritten to now" "11|yes" "$(_wrs_count)|$([ "$(cat "$_wrs_st/worktree-reap-sweep.stamp" 2>/dev/null)" -le "$(date +%s)" ] 2>/dev/null && echo yes || echo no)"
+  # -- the log roll: a log over 5 MB is moved to .log.1 at the next launch; a smaller one is appended to --
+  assert_eq "SAFE: every launch so far went into a small log → nothing was rolled (no .log.1)" "no" "$(_wrs_has "$_wrs_log.1")"
+  head -c 5300000 /dev/zero | tr '\0' 'x' >> "$_wrs_log"; _wrs_stale; _wrs_call; _wrs_settle 12
+  assert_eq "FIRE: a log over 5 MB is moved to .log.1 at the next launch, and the new log opens with that run alone (launches | .log.1 over 5 MB | start lines in the new log)" "12|yes|1" "$(_wrs_count)|$([ "$(wc -c < "$_wrs_log.1" 2>/dev/null | tr -d ' ')" -gt 5242880 ] 2>/dev/null && echo yes || echo no)|$(grep -c -F ' sweep start ' "$_wrs_log" 2>/dev/null)"
+  # -- the pid file is per call: a leftover at the old shared name (here a folder, which no write can replace) changes nothing --
+  mkdir "$_wrs_st/worktree-reap-sweep.pid"; _wrs_stale; _wrs_call; _wrs_settle 13
+  assert_eq "FIRE: a folder at the old shared pid-file name does not stop a launch (each call writes its own worktree-reap-sweep.pid.<its pid>)" "13" "$(_wrs_count)"
+  rmdir "$_wrs_st/worktree-reap-sweep.pid"
+  assert_eq "SAFE: no call left a per-call pid file or a stamp temp file in the state folder" "0" "$(find "$_wrs_st" \( -name 'worktree-reap-sweep.pid*' -o -name 'worktree-reap-sweep.stamp.*' \) 2>/dev/null | wc -l | tr -d ' ')"
+  assert_eq "SAFE: every call in this section exited 0 (the sweep never fails a SessionStart or a wrap)" "" "$(printf '%s' "$_wrs_rcs" | tr -d ' 0')"
+fi
+# TIE. The --now listing keys on the reaper's own printed format (a row is VERDICT, two spaces, the name), and the
+# stub above copies that format by hand, so a change to the real reaper's row or summary lines leaves every arm
+# above green while --now silently stops listing the copies that stayed. These arms run a COPY of the real reaper
+# inside a second throwaway repo (never at its real path, never on this repo: the reaper acts on the repo its own
+# file sits in) over one fresh agent-* copy that it must keep.
+_wrs_tie=$(_fx_root)
+_wrs_tg() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY git -C "$_wrs_tie" -c user.email=t@t -c user.name=t "$@"; }
+mkdir -p "$_wrs_tie/.claude/hooks" "$_wrs_tie/scripts"
+cp .claude/hooks/worktree-reap-sweep.sh "$_wrs_tie/.claude/hooks/" && cp scripts/agent-worktree-reap.py "$_wrs_tie/scripts/"
+printf '.claude/worktrees/\n.claude/logs/\n.claude/state/\n' > "$_wrs_tie/.gitignore"; echo a > "$_wrs_tie/a.txt"
+_wrs_tg init -q -b dev >/dev/null 2>&1 && _wrs_tg add -A >/dev/null 2>&1 && _wrs_tg commit -q -m base >/dev/null 2>&1 && _wrs_tg worktree add -q --detach "$_wrs_tie/.claude/worktrees/agent-young" dev >/dev/null 2>&1
+echo w >> "$_wrs_tie/.claude/worktrees/agent-young/a.txt"
+_wrs_no=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR /bin/bash "$_wrs_tie/.claude/hooks/worktree-reap-sweep.sh" --now </dev/null 2>/dev/null)
+assert_contains "TIE: --now over the REAL reaper's output lists a copy it kept, with its reason" "$_wrs_no" "worktree-reap-sweep: KEEP  agent-young  "
+assert_contains "TIE: ...and prints the real reaper's summary line" "$_wrs_no" "worktree-reap-sweep: 1 worktree folder(s): 0 SAFE-SAVED, 1 KEEP."
+assert_eq "TIE: ...and the fresh copy is still there" "yes" "$([ -d "$_wrs_tie/.claude/worktrees/agent-young" ] && echo yes || echo no)"
+[ -n "$_wrs_tie" ] && rm -rf "$_wrs_tie"
+# WIRING (disk → settings and the wrap spec). Unwired, every arm above still passes, since each runs the hook
+# by path, while no session ever starts the sweep again.
+assert_eq "WIRING: settings.json starts the sweep at SessionStart, exactly once, by the house path ladder, with || true so that even a parse error cannot fail the start" 'bash "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/.claude/hooks/worktree-reap-sweep.sh" || true' "$(jq -r '[.hooks.SessionStart[]?.hooks[]? | select(.type == "command") | .command | select(test("hooks/worktree-reap-sweep\\.sh"))] | join(" ### ")' .claude/settings.json 2>/dev/null)"
+assert_eq "WIRING: /wrap runs the sweep with --now (Step 0a of .claude/skills/wrap/SKILL.md names the command once)" "1" "$(grep -c -F '`bash .claude/hooks/worktree-reap-sweep.sh --now`' .claude/skills/wrap/SKILL.md 2>/dev/null)"
+[ -n "$_wrs_fx" ] && rm -rf "$_wrs_fx"
+unset _wrs_sid _wrs_fx _wrs_hook _wrs_st _wrs_log _wrs_rcs _wrs_o _wrs_rc _wrs_i _wrs_t0 _wrs_slow _wrs_pids _wrs_lo _wrs_no _wrs_ready _wrs_holder _wrs_tie
+unset -f _wrs_g _wrs_count _wrs_settle _wrs_quiet _wrs_stale _wrs_call _wrs_has _wrs_tg
+fi
+# A settings-wide arm, not this hook's: it stays outside the guard, so a checkout without the sweep still runs it.
+assert_eq "WIRING: the settings env block keeps python from filling its bytecode cache (PYTHONDONTWRITEBYTECODE=1)" "1" "$(jq -r '.env.PYTHONDONTWRITEBYTECODE // "unset"' .claude/settings.json 2>/dev/null)"
 
 echo ""
 echo "=== session-manifest.py check-overlap (Phase 3 TIERED BLOCK gate) ==="
@@ -7698,6 +7982,15 @@ rm -f "$ML_PF" "$ML_MK"; echo 999999 > "$ML_PF"
 out=$(echo '{"session_id":"SMKMAIL999","source":"resume"}' | bash .claude/hooks/session-start.sh 2>&1)
 assert_eq "mail-listen guard: mixed-case sid + DEAD pid at lowercased key → re-arms (①+dead-path)" "1" "$(printf '%s' "$out" | grep -c 'MAIL-LISTEN' || true)"
 assert_eq "mail-listen guard: stale dead-pid file cleaned" "0" "$([ -f "$ML_PF" ] && echo 1 || echo 0)"
+# (b-dead + armed marker) a resume that finds the listener DEAD must also drop the armed marker, or
+# mail-listen-arm-reminder.sh reads "marker, no pid file" as armed and stays silent all session (a review
+# finding on the 2026-12-15 start-up trim). The reminder on the next prompt is the assertion that matters.
+rm -f "$ML_PF" "$ML_MK"; echo 999999 > "$ML_PF"; touch "$ML_MK"
+echo '{"session_id":"SMKMAIL999","source":"resume"}' | bash .claude/hooks/session-start.sh >/dev/null 2>&1
+assert_eq "mail-listen guard: DEAD pid on resume → armed marker dropped with the pid file" "0" "$([ -f "$ML_MK" ] && echo 1 || echo 0)"
+sout=$(echo '{"prompt":"do a thing","session_id":"SMKMAIL999"}' | bash .claude/hooks/mail-listen-arm-reminder.sh 2>/dev/null)
+assert_one_json_doc "FIRE: resume found the listener dead → mail-listen-arm-reminder.sh re-injects the arm directive on the next prompt" "$sout" 'mail-listen --poll 30'
+rm -f "$ML_PF" "$ML_MK"
 # (a-teardown + ①②) SessionEnd removes BOTH the pid file AND the armed-marker at the lowercased key.
 echo 999999 > "$ML_PF"; touch "$ML_MK"
 echo '{"session_id":"SMKMAIL999","reason":"logout"}' | bash .claude/hooks/session-end.sh >/dev/null 2>&1
@@ -8416,12 +8709,27 @@ rm -f .claude/state/mail-listen-armed-smk2test .claude/state/mail-listen-smk2tes
 # SAFE: no session_id → silent (no un-clearable every-turn nag).
 out=$(echo '{"prompt":"do a thing"}' | bash .claude/hooks/mail-listen-arm-reminder.sh 2>&1)
 assert_empty "SAFE: no session_id → silent" "$out"
+# /pause --restart stops the listener on purpose and writes restart-ready-<sid8> (from a review, 2026-11-14): no
+# re-arm directive while that file is under 12 h old; both arms sit 2 min from the edge, so a window narrowed or widened by more reds.
+touch -t "$(date -v-718M +%Y%m%d%H%M 2>/dev/null || date -d '718 minutes ago' +%Y%m%d%H%M)" .claude/state/restart-ready-smk2test
+out=$(echo '{"prompt":"do a thing","session_id":"SMK2TEST-rrrr"}' | bash .claude/hooks/mail-listen-arm-reminder.sh 2>&1)
+assert_empty "SAFE: restart-ready-<sid8> 718 min old (/pause --restart final save; 2 min inside the 12 h window) → silent" "$out"
+touch -t "$(date -v-722M +%Y%m%d%H%M 2>/dev/null || date -d '722 minutes ago' +%Y%m%d%H%M)" .claude/state/restart-ready-smk2test
+sout=$(echo '{"prompt":"do a thing","session_id":"smk2test"}' | bash .claude/hooks/mail-listen-arm-reminder.sh 2>/dev/null)
+assert_one_json_doc "FIRE: restart-ready-<sid8> 722 min old (2 min past 12 h) → the arm directive is back (a forgotten file cannot silence it)" "$sout" 'mail-listen --poll 30'
+rm -f .claude/state/restart-ready-smk2test
+# Another seat's restart-ready file, inside its window, must not silence this seat (a guard keyed on any
+# restart-ready-* name, or on a shared path, passes both arms above).
+touch -t "$(date -v-11H +%Y%m%d%H%M 2>/dev/null || date -d '11 hours ago' +%Y%m%d%H%M)" .claude/state/restart-ready-smk2othr
+sout=$(echo '{"prompt":"do a thing","session_id":"smk2test"}' | bash .claude/hooks/mail-listen-arm-reminder.sh 2>/dev/null)
+assert_one_json_doc "FIRE: another seat's restart-ready file (11 h old) → this seat still gets the arm directive" "$sout" 'mail-listen --poll 30'
+rm -f .claude/state/restart-ready-smk2othr
 
 echo ""
 echo "=== keep-warm-armed-marker.sh (PostToolUse CronCreate — per-session keep-warm arm marker; 2026-10-18) ==="
 # The mirror of mail-listen-armed-marker.sh. FIRE: a CronCreate whose prompt opens with the
 # keep-warm gate's sentinel writes keep-warm-armed-<sid8> (lowercased [:8]) under FF_STATE_DIR.
-KW_M=$(cd "$(mktemp -d)" && pwd -P)
+KW_M=$(_fx_root)
 echo '{"session_id":"SMK3TEST-aaaa","tool_name":"CronCreate","tool_input":{"cron":"7,22,37,52 * * * *","prompt":"[keep-warm] automated cache keep-alive, scheduled by this session.","recurring":true}}' | FF_STATE_DIR="$KW_M" bash .claude/hooks/keep-warm-armed-marker.sh >/dev/null 2>&1
 assert_contains "FIRE: keep-warm CronCreate → keep-warm-armed marker written (lowercased [:8] key)" "$(ls "$KW_M")" "keep-warm-armed-smk3test"
 # FIRE: the same timer with its prompt built from keep-warm-gate.py's own SENTINEL, so a reword of the gate that
@@ -8451,7 +8759,7 @@ echo ""
 echo "=== keep-warm-arm-reminder.sh (UserPromptSubmit — /keep-warm on directive injected into AGENT CONTEXT until armed; 2026-10-18) ==="
 # FIRE needs the fleet switch (or a pilot marker) and the gate + tool-deny wired in the REAL settings.json.
 # This section owns its scratch dir: `--for keep-warm-arm-reminder.sh` selects it alone.
-KW_T=$(cd "$(mktemp -d)" && pwd -P)
+KW_T=$(_fx_root)
 touch "$KW_T/keep-warm-enabled"
 kwo=$(echo '{"prompt":"do a thing","session_id":"SMK5TEST-aaaa"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>/dev/null)
 assert_contains "FIRE: unarmed, switch on → STDOUT additionalContext names /keep-warm on" "$kwo" "/keep-warm on"
@@ -8469,6 +8777,16 @@ assert_empty "SAFE: marker 6 days old → silent (the timer has not expired)" "$
 touch -t "$(date -v-8d +%Y%m%d%H%M 2>/dev/null || date -d '8 days ago' +%Y%m%d%H%M)" "$KW_T/keep-warm-armed-smk5test"
 assert_contains "FIRE: marker older than 7 days → reminder fires (job auto-expired)" "$(echo '{"prompt":"x","session_id":"smk5test"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>/dev/null)" "/keep-warm on"
 rm -f "$KW_T/keep-warm-armed-smk5test"
+# /pause --restart deletes the timer on purpose and writes restart-ready-<sid8> (from a review, 2026-11-14): silent
+# while that file is under 12 h old, back after; both arms sit 2 min from the edge, so a window narrowed or widened by more reds.
+touch -t "$(date -v-718M +%Y%m%d%H%M 2>/dev/null || date -d '718 minutes ago' +%Y%m%d%H%M)" "$KW_T/restart-ready-smk5test"
+assert_empty "SAFE: restart-ready-<sid8> 718 min old (/pause --restart final save; 2 min inside the 12 h window) → silent" "$(echo '{"prompt":"x","session_id":"SMK5TEST-rrrr"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>&1)"
+touch -t "$(date -v-722M +%Y%m%d%H%M 2>/dev/null || date -d '722 minutes ago' +%Y%m%d%H%M)" "$KW_T/restart-ready-smk5test"
+assert_contains "FIRE: restart-ready-<sid8> 722 min old (2 min past 12 h) → reminder fires (a forgotten file cannot silence it)" "$(echo '{"prompt":"x","session_id":"smk5test"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>/dev/null)" "/keep-warm on"
+rm -f "$KW_T/restart-ready-smk5test"
+touch -t "$(date -v-11H +%Y%m%d%H%M 2>/dev/null || date -d '11 hours ago' +%Y%m%d%H%M)" "$KW_T/restart-ready-smk5othr"
+assert_contains "FIRE: another seat's restart-ready file (11 h old) → this seat's reminder still fires" "$(echo '{"prompt":"x","session_id":"smk5test"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>/dev/null)" "/keep-warm on"
+rm -f "$KW_T/restart-ready-smk5othr"
 assert_empty "SAFE: keep-warm ping turn → silent" "$(echo '{"prompt":"[keep-warm] automated cache keep-alive","session_id":"smk5test"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>&1)"
 assert_empty "SAFE: ping turn with a JSON-escaped leading newline → silent" "$(echo '{"prompt":"\n[keep-warm] automated cache keep-alive","session_id":"smk5test"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>&1)"
 touch "$KW_T/keep-warm-off-smk5test"
@@ -8480,7 +8798,7 @@ assert_empty "SAFE: no fleet switch and no pilot marker → silent" "$(echo '{"p
 touch "$KW_T/keep-warm-pilot-smk5test"
 assert_contains "FIRE: pilot marker alone (no fleet switch) → fires" "$(echo '{"prompt":"x","session_id":"smk5test"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>/dev/null)" "/keep-warm on"
 # The wired predicate and the SKILL.md check read CLAUDE_PROJECT_DIR: drive them with a fixture project.
-KW_P=$(cd "$(mktemp -d)" && pwd -P); mkdir -p "$KW_P/.claude/skills/keep-warm"; touch "$KW_P/.claude/skills/keep-warm/SKILL.md"
+KW_P=$(_fx_root); mkdir -p "$KW_P/.claude/skills/keep-warm"; touch "$KW_P/.claude/skills/keep-warm/SKILL.md"
 printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"x/keep-warm-gate.py"}]}],"PreToolUse":[{"matcher":"","hooks":[{"command":"x/keep-warm-tool-deny.sh"}]}]}}' > "$KW_P/.claude/settings.json"
 assert_contains "FIRE: fixture project wired (gate + all-tools tool-deny) → fires (control)" "$(echo '{"prompt":"x","session_id":"smk5test"}' | CLAUDE_PROJECT_DIR="$KW_P" FF_STATE_DIR="$KW_T" bash .claude/hooks/keep-warm-arm-reminder.sh 2>/dev/null)" "/keep-warm on"
 printf '%s' '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"x/keep-warm-gate.py"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"x/keep-warm-tool-deny.sh"}]}]}}' > "$KW_P/.claude/settings.json"
@@ -8497,16 +8815,20 @@ rm -f "$KW_T/keep-warm-pilot-smk5test"
 touch "$KW_T/keep-warm-armed-smk6test"
 # Another session's armed marker past the 7-day expiry is GC'd by any SessionStart; the fresh one above is the control.
 touch -t "$(date -v-8d +%Y%m%d%H%M 2>/dev/null || date -d '8 days ago' +%Y%m%d%H%M)" "$KW_T/keep-warm-armed-smk8test"
+touch "$KW_T/restart-ready-smk6test"
 echo '{"session_id":"SMK6TEST-aaaa","source":"compact"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/session-start.sh >/dev/null 2>&1
 assert_eq "SAFE: SessionStart compact keeps the keep-warm marker" "1" "$(ls "$KW_T" | grep -c 'keep-warm-armed-smk6test' || true)"
+assert_eq "SAFE: SessionStart compact keeps restart-ready-<sid8> (a compaction inside the /pause --restart wait)" "1" "$(ls "$KW_T" | grep -cx 'restart-ready-smk6test' || true)"
 assert_eq "FIRE: SessionStart GCs another session's armed marker older than 7 days" "0" "$(ls "$KW_T" | grep -c 'keep-warm-armed-smk8test' || true)"
 echo '{"session_id":"SMK6TEST-aaaa","source":"clear"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/session-start.sh >/dev/null 2>&1
 assert_eq "SAFE: SessionStart clear keeps the keep-warm marker" "1" "$(ls "$KW_T" | grep -c 'keep-warm-armed-smk6test' || true)"
 echo '{"session_id":"SMK6TEST-aaaa","source":"resume"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/session-start.sh >/dev/null 2>&1
 assert_eq "FIRE: SessionStart resume drops the keep-warm marker" "0" "$(ls "$KW_T" | grep -c 'keep-warm-armed-smk6test' || true)"
-touch "$KW_T/keep-warm-armed-smk6test"
+assert_eq "FIRE: SessionStart resume drops restart-ready-<sid8> (the restart or relaunch ended the wait)" "0" "$(ls "$KW_T" | grep -cx 'restart-ready-smk6test' || true)"
+touch "$KW_T/keep-warm-armed-smk6test" "$KW_T/restart-ready-smk6test"
 echo '{"session_id":"SMK6TEST-aaaa","source":"startup"}' | FF_STATE_DIR="$KW_T" bash .claude/hooks/session-start.sh >/dev/null 2>&1
 assert_eq "FIRE: SessionStart startup drops the keep-warm marker" "0" "$(ls "$KW_T" | grep -c 'keep-warm-armed-smk6test' || true)"
+assert_eq "FIRE: SessionStart startup drops restart-ready-<sid8>" "0" "$(ls "$KW_T" | grep -cx 'restart-ready-smk6test' || true)"
 # session-end reads $DIR/.claude/state, so it runs against the fixture project (no shared state touched).
 mkdir -p "$KW_P/.claude/state"; touch "$KW_P/.claude/state/keep-warm-armed-smk7test"
 echo '{"session_id":"SMK7TEST-aaaa","reason":"other"}' | CLAUDE_PROJECT_DIR="$KW_P" bash .claude/hooks/session-end.sh >/dev/null 2>&1
@@ -8593,7 +8915,7 @@ echo "=== session-start.sh working-plan pointer (two plan files for one sid → 
 # honours CLAUDE_PROJECT_DIR, so the arm points it at a scratch root and never touches the real plans/.
 # Both arms read the ONE line the hook prints for the plan; the stale name is asserted ABSENT from it,
 # the live name PRESENT, so a `head -1` regression REDs the pair and a dead hook REDs the first.
-_wpp_dir="$(cd "$(mktemp -d)" && pwd -P)"; mkdir -p "$_wpp_dir/plans" "$_wpp_dir/.claude/state"
+_wpp_dir="$(_fx_root)"; mkdir -p "$_wpp_dir/plans" "$_wpp_dir/.claude/state"
 touch "$_wpp_dir/plans/session-smk5wpp1-2000-01-01-blocks-2000-01-03.md" "$_wpp_dir/plans/session-smk5wpp1-2000-01-01.md"
 out=$(echo '{"session_id":"SMK5WPP1-aaaa","source":"resume"}' | CLAUDE_PROJECT_DIR="$_wpp_dir" bash .claude/hooks/session-start.sh 2>/dev/null | grep -F 'WORKING PLAN (exists)')
 assert_contains "FIRE: two plan files for one sid → the hook announces the LAST in byte order (the live plan)" "$out" "plans/session-smk5wpp1-2000-01-01.md —"
@@ -8602,7 +8924,7 @@ assert_contains "FIRE: the exists line tells the session to list its backlog ite
 rm -rf "$_wpp_dir"
 # The two no-plan arms carry the plan template, so a fresh session's FIRST plan has the section:
 # without these pins, deleting the section phrase from either arm stays green.
-_wpq_dir="$(cd "$(mktemp -d)" && pwd -P)"; mkdir -p "$_wpq_dir/plans" "$_wpq_dir/.claude/state"
+_wpq_dir="$(_fx_root)"; mkdir -p "$_wpq_dir/plans" "$_wpq_dir/.claude/state"
 out=$(echo '{"session_id":"SMK5WPQ1-aaaa","source":"startup"}' | CLAUDE_PROJECT_DIR="$_wpq_dir" bash .claude/hooks/session-start.sh 2>/dev/null | grep -F 'WORKING PLAN (standing directive)')
 assert_contains "FIRE: no plan, startup → the standing directive lists the ## Backlog items section" "$out" "a ## Backlog items section (empty until work on a BACKLOG entry starts)"
 out=$(echo '{"session_id":"SMK5WPQ2-aaaa","source":"compact"}' | CLAUDE_PROJECT_DIR="$_wpq_dir" bash .claude/hooks/session-start.sh 2>/dev/null | grep -F 'WORKING PLAN (compaction')
@@ -8619,6 +8941,17 @@ echo "=== working-plan-reminder.sh (UserPromptSubmit — plan directive injected
 # filename. Co-location makes the SAFE arms non-vacuous (a dead hook REDs the FIRE arms in
 # the same section), so the 0-byte SAFE shape is kept on purpose.
 _wpr_dir="$(mktemp -d)"; mkdir -p "$_wpr_dir/plans"
+# Fixture session ids, each built from two halves so no session-id-shaped literal stands in the file.
+# The plan-name pattern in scripts/statusline.py (PLAN_NAME) takes 8 lowercase hex, so each joins to 8 hex.
+_wpr_sid0002="5a4b""0002"; _wpr_sid0004="5a4b""0004"; _wpr_sid0006="5a4b""0006"; _wpr_sid0007="5a4b""0007"; _wpr_sid0008="5a4b""0008"; _wpr_sid0009="5a4b""0009"
+_wpr_sid000a="5a4b""000a"; _wpr_sid0010="5a4b""0010"; _wpr_sid0011="5a4b""0011"; _wpr_sid0012="5a4b""0012"; _wpr_sid0013="5a4b""0013"; _wpr_sid0014="5a4b""0014"
+_wpr_sid0015="5a4b""0015"; _wpr_sid0016="5a4b""0016"; _wpr_sid0017="5a4b""0017"; _wpr_sid0019="5a4b""0019"; _wpr_sid0020="5a4b""0020"; _wpr_sid0021="5a4b""0021"
+_wpr_sid0022="5a4b""0022"; _wpr_sid0023="5a4b""0023"; _wpr_sid00ff="5a4b""00ff"
+_wpr_sidU0002="5A4B""0002"; _wpr_sidU0006="5A4B""0006"   # the upper-case spellings, for the case-folding arms
+_wpr_owner_run() {  # <sid> [prompt] [state dir] -> stdout only; the prompt is JSON-encoded by python, never hand-quoted
+  python3 -c 'import json,sys; print(json.dumps({"prompt": sys.argv[1], "session_id": sys.argv[2]}))' "${2:-do a thing}" "$1" \
+    | FF_STATE_DIR="${3:-$_wpr_dir/.claude/state}" CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null
+}
 # FIRE: no plan file for this sid → exactly ONE parseable doc; hookEventName right; the inline spec (its REVIEW LEDGER clause),
 # the exact path and the directory searched all survive INSIDE the parsed additionalContext.
 sout=$(echo '{"prompt":"do a thing","session_id":"SMK4WPX1-aaaa"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)
@@ -8627,10 +8960,163 @@ assert_one_json_doc "FIRE: no plan file → ONE parseable doc, inline spec survi
 assert_one_json_doc "FIRE: no plan file → exact plans/session-<sid8>-<today>.md path survives in the PARSED context" "$sout" "plans/session-smk4wpx1-$(date +%Y-%m-%d).md"
 assert_one_json_doc "FIRE: the directory searched is named in the PARSED context (self-diagnosis)" "$sout" "$_wpr_dir/plans/"
 assert_one_json_doc "FIRE: the PARSED context lists the plan's ## Backlog items section" "$sout" "a ## Backlog items section (empty until work on a BACKLOG entry starts)"
-# SAFE: plan file exists (any date suffix) → fully silent (no stdout, no stderr).
-touch "$_wpr_dir/plans/session-smk4wpx2-2000-01-01.md"
-out=$(echo '{"prompt":"do a thing","session_id":"SMK4WPX2-bbbb"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
-assert_empty "SAFE: plan file exists → silent" "$out"
+# Plan file exists AND carries a fitting NOW row: arms 1-3 stay silent; on an owner prompt arm 4 (NOW ROW
+# REMINDER) prints its one line, on a harness prompt nothing at all (no stdout, no stderr).
+printf '| Item | Status |\n|---|---|\n| build | NOW building the thing |\n' > "$_wpr_dir/plans/session-${_wpr_sid0002}-2000-01-01.md"
+out=$(echo '{"prompt":"<task-notification> done","session_id":"'"${_wpr_sidU0002}"'-bbbb"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
+assert_empty "SAFE: plan file with a NOW row, notification prompt → silent" "$out"
+serr=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sidU0002}"'-bbbb"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1 >/dev/null)
+assert_empty "SAFE: plan file with a NOW row, owner prompt → no stderr (arm 4 speaks to the model only)" "$serr"
+case "$(_wpr_owner_run ${_wpr_sid0002})" in *"NO NOW ROW"*|*"TOO LONG"*|*"WORKING PLAN NOT CREATED"*) fail "plan file with a fitting NOW row → an arm 1-3 reminder fired" ;; *"move the NOW mark in this turn"*) pass "plan file with a fitting NOW row, owner prompt → no arm 1-3 reminder, and the arm 4 line is present" ;; *) fail "plan file with a fitting NOW row, owner prompt → no arm 1-3 reminder, but the arm 4 line is missing" ;; esac
+# NOW-ROW REMINDER: a plan with NO row whose Status cell starts with
+# NOW → exactly ONE parseable doc naming that plan; the creation nag must NOT fire instead. The lookup is
+# statusline.py's own session_plan_path + plan_now_item, so these arms also pin that the two agree.
+printf '| Item | Status |\n|---|---|\n| build | done |\n| note | not NOW, a mid-cell mention |\n' > "$_wpr_dir/plans/session-${_wpr_sid0006}-2000-01-01.md"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sidU0006}"'-cccc"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)
+assert_one_json_doc "FIRE (NOW row): plan without a NOW row → ONE parseable doc carrying the NO NOW ROW reminder" "$sout" "NO NOW ROW"
+assert_one_json_doc "FIRE (NOW row): the reminder names the exact plan file it read" "$sout" "($_wpr_dir/plans/session-${_wpr_sid0006}-2000-01-01.md)"
+assert_one_json_doc "FIRE (NOW row): the reminder gives the row shape the status line reads" "$sout" "| <item> | NOW <what is happening> | ... |"
+assert_one_json_doc "FIRE (NOW row): the reminder says the SECOND cell is read (a # column first never counts)" "$sout" "whose SECOND cell starts with the word NOW"
+case "$sout" in *"WORKING PLAN NOT CREATED"*) fail "FIRE (NOW row): a plan that EXISTS must not get the creation nag" ;; *) pass "FIRE (NOW row): a plan that exists gets the NOW reminder, never the creation nag" ;; esac
+# NEWEST plan decides (session_plan_path's max-by-date): an older plan WITH a NOW row cannot silence a newer one without.
+printf '| build | NOW old work |\n' > "$_wpr_dir/plans/session-${_wpr_sid0007}-2000-01-01.md"
+printf '| build | done |\n' > "$_wpr_dir/plans/session-${_wpr_sid0007}-2000-01-02.md"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0007}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)
+assert_one_json_doc "FIRE (NOW row): the NEWEST plan is read, so an older plan's NOW row does not silence it" "$sout" "plans/session-${_wpr_sid0007}-2000-01-02.md"
+# Keep-warm ping turn → silent even with no NOW row (a timer, not the owner).
+out=$(echo '{"prompt":"[keep-warm] automated cache keep-alive","session_id":"'"${_wpr_sid0006}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
+assert_empty "SAFE (NOW row): a keep-warm ping turn → silent" "$out"
+# The two silent arms the commit body names: a file the creation glob matches but PLAN_NAME does not (a part
+# file alone), and a helper that cannot run. Each must stay off stdout; without these, either one turned into
+# a nag kept every arm green (found in review).
+: > "$_wpr_dir/plans/session-${_wpr_sid0008}-2000-01-01-part2.md"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0008}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)
+assert_empty "SAFE (NOW row): only a part file (no PLAN_NAME match) → no stdout, neither nag" "$sout"
+_wpr_nh="$(mktemp -d)"; mkdir -p "$_wpr_nh/.claude/hooks"; cp .claude/hooks/working-plan-reminder.sh "$_wpr_nh/.claude/hooks/"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0006}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash "$_wpr_nh/.claude/hooks/working-plan-reminder.sh" 2>"$_wpr_nh/err")
+assert_empty "SAFE (NOW row): helper missing → no stdout (never an every-turn nag)" "$sout"
+assert_contains "SAFE (NOW row): helper missing → one stderr line says the check could not run" "$(cat "$_wpr_nh/err")" "the NOW-row check could not run"
+rm -rf "$_wpr_nh"
+# A quote and a backslash in the plan path must reach the parsed context intact (the sed escaping).
+_wpr_q="$(mktemp -d)/q\"b\\s&a"; mkdir -p "$_wpr_q/plans"; printf '| build | done |\n' > "$_wpr_q/plans/session-${_wpr_sid0009}-2000-01-01.md"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0009}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_q" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)
+assert_one_json_doc "FIRE (NOW row): a quote, a backslash and an ampersand in the plan path still parse, path intact" "$sout" "q\"b\\s&a/plans/session-${_wpr_sid0009}-2000-01-01.md"
+rm -rf "${_wpr_q%/*}"
+# NOW ROW TOO LONG: a NOW row whose shown
+# "item · status" text is longer than statusline.py NOW_MAX_CHARS -> ONE parseable doc stating the count.
+# Every length below is built FROM the imported constant, never a literal, and each fixture self-checks
+# through plan_file_now_item that the shown text has exactly the length asked for. The fixture row carries
+# ** and a long third cell, so its raw markdown is far longer than its shown text (a whole-row measure
+# reds the at-limit arm), and an e-acute plus the middle dot, so a byte count reds it too.
+_wpr_max=$(python3 - "$REPO_ROOT/scripts/statusline.py" <<'PY' 2>/dev/null
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sl", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.NOW_MAX_CHARS)
+PY
+)
+case "$_wpr_max" in ''|*[!0-9]*) fail "NOW ROW TOO LONG: could not import NOW_MAX_CHARS from scripts/statusline.py (got '$_wpr_max')"; _wpr_max=40 ;; esac
+_wpr_long_plan() {  # <shown length> <plan file> -> writes the plan, prints OK when the shown length matches
+  python3 - "$REPO_ROOT/scripts/statusline.py" "$1" "$2" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sl", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+n, path = int(sys.argv[2]), sys.argv[3]
+status = "building the café card"
+item = "x" * (n - len(" · ") - len(status))
+row = "| **" + item + "** | NOW " + status + " | " + "detail the status line never shows " * 4 + "|"
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write("| Item | Status | Note |\n|---|---|---|\n| older | done | x |\n" + row + "\n")
+got = m.plan_file_now_item(path)
+ok = got is not None and len(got) == n and len(row) > n + 40 and len(got.encode("utf-8")) > n
+print("OK" if ok else "BAD " + repr(got))
+PY
+}
+_wpr_run() {  # <sid> -> the hook's stdout only, project root = the section scratch dir
+  echo "{\"prompt\":\"do a thing\",\"session_id\":\"$1\"}" | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null
+}
+assert_contains "NOW ROW TOO LONG: at-limit fixture has exactly NOW_MAX_CHARS shown characters" "$(_wpr_long_plan "$_wpr_max" "$_wpr_dir/plans/session-${_wpr_sid0010}-2000-01-01.md")" "OK"
+out=$(echo '{"prompt":"<task-notification> done","session_id":"'"${_wpr_sid0010}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
+assert_empty "SAFE (NOW too long): shown text exactly NOW_MAX_CHARS, harness prompt → silent (no stdout, no stderr)" "$out"
+sout=$(_wpr_owner_run ${_wpr_sid0010})
+assert_one_json_doc "SAFE (NOW too long): shown text exactly NOW_MAX_CHARS, owner prompt → ONE doc, the arm 4 line" "$sout" "move the NOW mark in this turn"
+case "$sout" in *"TOO LONG"*) fail "SAFE (NOW too long): at the limit the too-long reminder must not fire" ;; *) pass "SAFE (NOW too long): at the limit the too-long reminder does not fire" ;; esac
+assert_contains "NOW ROW TOO LONG: one-over fixture has NOW_MAX_CHARS+1 shown characters" "$(_wpr_long_plan "$((_wpr_max + 1))" "$_wpr_dir/plans/session-${_wpr_sid0011}-2000-01-01.md")" "OK"
+sout=$(_wpr_run ${_wpr_sid0011})
+assert_one_json_doc "FIRE (NOW too long): one over the limit → ONE parseable doc carrying NOW ROW TOO LONG" "$sout" "NOW ROW TOO LONG"
+assert_one_json_doc "FIRE (NOW too long): the count is stated (NOW_MAX_CHARS+1)" "$sout" "item · status text that is $((_wpr_max + 1)) characters long"
+assert_one_json_doc "FIRE (NOW too long): the limit is stated, as read from statusline.py" "$sout" "cuts that text at $_wpr_max characters"
+assert_one_json_doc "FIRE (NOW too long): the reminder names the exact plan file it read" "$sout" "($_wpr_dir/plans/session-${_wpr_sid0011}-2000-01-01.md)"
+assert_one_json_doc "FIRE (NOW too long): the reminder says the third cell is not shown" "$sout" "the third cell is not shown on the status line, so it is not counted"
+assert_one_json_doc "FIRE (NOW too long): the reminder says where the cut words go" "$sout" "Move what you cut into the third cell or a row below rather than deleting it"
+case "$sout" in *"NO NOW ROW"*|*"WORKING PLAN NOT CREATED"*) fail "FIRE (NOW too long): neither of the other two reminders may ride along" ;; *) pass "FIRE (NOW too long): only the too-long reminder fires" ;; esac
+serr=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0011}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1 >/dev/null)
+assert_contains "FIRE (NOW too long): one stderr line for the human channel, count stated" "$serr" "shows $((_wpr_max + 1)) characters"
+assert_eq "FIRE (NOW too long): exactly one stderr line" "1" "$(printf '%s\n' "$serr" | grep -c '')"
+# The other two arms must not grow the new text.
+case "$(_wpr_run ${_wpr_sid0006})" in *"TOO LONG"*) fail "NO NOW ROW arm carries the too-long text" ;; *) pass "NO NOW ROW arm unchanged by the length arm" ;; esac
+# The NO NOW ROW reminder states the limit too (read from the module), so a row written on it is written to fit.
+assert_one_json_doc "FIRE (NOW row): the NO NOW ROW reminder states the limit it read from statusline.py" "$(_wpr_run ${_wpr_sid0006})" "within $_wpr_max characters, or the status line cuts it"
+# A space in the project path: the NONE line is now "NONE <limit> <path>", so the path is everything after the FIRST space.
+_wpr_sp="$(mktemp -d)/a b"; mkdir -p "$_wpr_sp/plans"; cp "$_wpr_dir/plans/session-${_wpr_sid0006}-2000-01-01.md" "$_wpr_sp/plans/"
+assert_one_json_doc "FIRE (NOW row): a space in the plan path survives the limit split, path intact" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0006}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_sp" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "($_wpr_sp/plans/session-${_wpr_sid0006}-2000-01-01.md)"
+rm -rf "${_wpr_sp%/*}"
+# A project path that itself contains a placeholder name: the path is substituted last, so it reaches the reminder intact.
+_wpr_ph="$(mktemp -d)/x__MAX__y__LEN__z"; mkdir -p "$_wpr_ph/plans"; cp "$_wpr_dir/plans/session-${_wpr_sid0006}-2000-01-01.md" "$_wpr_ph/plans/"
+assert_one_json_doc "FIRE (NOW row): a plan path containing __MAX__ and __LEN__ keeps that text" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0006}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_ph" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "($_wpr_ph/plans/session-${_wpr_sid0006}-2000-01-01.md)"
+_wpr_long_plan "$((_wpr_max + 1))" "$_wpr_ph/plans/session-${_wpr_sid0006}-2000-01-01.md" >/dev/null
+assert_one_json_doc "FIRE (NOW too long): a plan path containing __MAX__ and __LEN__ keeps that text" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0006}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_ph" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "($_wpr_ph/plans/session-${_wpr_sid0006}-2000-01-01.md)"
+rm -rf "${_wpr_ph%/*}"
+case "$(_wpr_run ${_wpr_sid00ff})" in *"TOO LONG"*) fail "creation arm carries the too-long text" ;; *) pass "creation arm (no plan) unchanged by the length arm" ;; esac
+# Over the limit AND each other state the hook distinguishes: still one doc, or silent where that state silences.
+_wpr_long_plan "$((_wpr_max + 1))" "$_wpr_dir/plans/session-${_wpr_sid0012}-2000-01-01.md" >/dev/null; touch -t 200001010000 "$_wpr_dir/plans/session-${_wpr_sid0012}-2000-01-01.md"
+assert_one_json_doc "FIRE (NOW too long): a STALE plan (status-line tail) → still ONE doc, same count" "$(_wpr_run ${_wpr_sid0012})" "is $((_wpr_max + 1)) characters long"
+out=$(echo '{"prompt":"[keep-warm] automated cache keep-alive","session_id":"'"${_wpr_sid0011}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
+assert_empty "SAFE (NOW too long): a keep-warm ping turn → silent" "$out"
+out=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0011}"'"}' | SKIP_WORKING_PLAN_REMINDER=1 CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
+assert_empty "SAFE (NOW too long): SKIP_WORKING_PLAN_REMINDER=1 → silent" "$out"
+_wpr_long_plan "$((_wpr_max + 1))" "$_wpr_dir/plans/session-${_wpr_sid0013}-2000-01-01.md" >/dev/null
+_wpr_long_plan "$_wpr_max" "$_wpr_dir/plans/session-${_wpr_sid0013}-2000-01-02.md" >/dev/null
+sout=$(_wpr_run ${_wpr_sid0013})
+assert_one_json_doc "SAFE (NOW too long): only an OLDER plan is over; the newest fits → only the arm 4 line" "$sout" "plans/session-${_wpr_sid0013}-2000-01-02.md"
+case "$sout" in *"TOO LONG"*) fail "SAFE (NOW too long): only an OLDER plan is over → the too-long reminder fired" ;; *) pass "SAFE (NOW too long): only an OLDER plan is over → no too-long reminder" ;; esac
+_wpr_long_plan "$((_wpr_max + 1))" "$_wpr_dir/plans/session-${_wpr_sid0014}-2000-01-01.md" >/dev/null
+printf '| Item | Status |\n|---|---|\n| short | NOW fits |\n' | cat - "$_wpr_dir/plans/session-${_wpr_sid0014}-2000-01-01.md" > "$_wpr_dir/plans/session-${_wpr_sid0014}-2000-01-02.md"
+sout=$(_wpr_run ${_wpr_sid0014})
+assert_one_json_doc "SAFE (NOW too long): the FIRST NOW row (the one shown) fits → the arm 4 line quotes that row" "$sout" "reads: “short · fits”"
+case "$sout" in *"TOO LONG"*) fail "SAFE (NOW too long): the FIRST NOW row fits, a later one is over → the too-long reminder fired" ;; *) pass "SAFE (NOW too long): the FIRST NOW row fits, a later one is over → no too-long reminder" ;; esac
+_wpr_qq="$(mktemp -d)/q\"b\\s&a"; mkdir -p "$_wpr_qq/plans"; _wpr_long_plan "$((_wpr_max + 1))" "$_wpr_qq/plans/session-${_wpr_sid0015}-2000-01-01.md" >/dev/null
+assert_one_json_doc "FIRE (NOW too long): a quote, a backslash and an ampersand in the plan path still parse, path intact" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0015}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_qq" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "q\"b\\s&a/plans/session-${_wpr_sid0015}-2000-01-01.md"
+rm -rf "${_wpr_qq%/*}"
+# A TAB in the project path (folded with arm 4): arms 1 and 2 still parse, path intact.
+_wpr_tb="$(mktemp -d)/t"$'\t'"ab"; mkdir -p "$_wpr_tb/plans"; printf '| Item | Status |\n|---|---|\n| a | b |\n' > "$_wpr_tb/plans/session-${_wpr_sid0016}-2000-01-01.md"
+assert_one_json_doc "FIRE (NO NOW ROW): a TAB in the plan path still parses, path intact" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0016}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_tb" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "t"$'\t'"ab/plans/session-${_wpr_sid0016}-2000-01-01.md"
+assert_one_json_doc "FIRE (creation): a TAB in the project path still parses, path intact" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0017}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_tb" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "t"$'\t'"ab/plans/"
+_wpr_long_plan "$((_wpr_max + 1))" "$_wpr_tb/plans/session-${_wpr_sid0019}-2000-01-01.md" >/dev/null
+assert_one_json_doc "FIRE (NOW too long): a TAB in the plan path still parses, path intact" "$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0019}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_tb" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "t"$'\t'"ab/plans/session-${_wpr_sid0019}-2000-01-01.md"
+rm -rf "${_wpr_tb%/*}"
+_wpr_nh="$(mktemp -d)"; mkdir -p "$_wpr_nh/.claude/hooks"; cp .claude/hooks/working-plan-reminder.sh "$_wpr_nh/.claude/hooks/"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0011}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash "$_wpr_nh/.claude/hooks/working-plan-reminder.sh" 2>"$_wpr_nh/err")
+assert_empty "SAFE (NOW too long): helper missing, plan over the limit → no stdout" "$sout"
+assert_contains "SAFE (NOW too long): helper missing → one stderr line says the check could not run" "$(cat "$_wpr_nh/err")" "the NOW-row check could not run"
+rm -rf "$_wpr_nh"
+# A limit that does not read as a count (-1 here) -> silent with the length-check stderr line, never a doc with a blank limit.
+_wpr_bl="$(mktemp -d)"; mkdir -p "$_wpr_bl/.claude/hooks" "$_wpr_bl/scripts"; cp .claude/hooks/working-plan-reminder.sh "$_wpr_bl/.claude/hooks/"
+sed 's/^NOW_MAX_CHARS = .*/NOW_MAX_CHARS = -1/' scripts/statusline.py > "$_wpr_bl/scripts/statusline.py"
+grep -qx 'NOW_MAX_CHARS = -1' "$_wpr_bl/scripts/statusline.py" || fail "NOW ROW TOO LONG: the -1 limit stub did not land"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0011}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash "$_wpr_bl/.claude/hooks/working-plan-reminder.sh" 2>"$_wpr_bl/err")
+assert_empty "SAFE (NOW too long): a limit that is not a count -> no stdout" "$sout"
+assert_contains "SAFE (NOW too long): a limit that is not a count -> the length-check stderr line" "$(cat "$_wpr_bl/err")" "the NOW-row length check could not run"
+sout=$(echo '{"prompt":"do a thing","session_id":"'"${_wpr_sid0006}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash "$_wpr_bl/.claude/hooks/working-plan-reminder.sh" 2>"$_wpr_bl/err2")
+assert_empty "SAFE (NOW row): a limit that is not a count, plan without a NOW row -> no stdout, never a doc with a blank limit" "$sout"
+assert_contains "SAFE (NOW row): a limit that is not a count -> the check-could-not-run stderr line" "$(cat "$_wpr_bl/err2")" "the NOW-row check could not run"
+rm -rf "$_wpr_bl"
+# The limit is imported, never restated: the hook file must not carry the value as a standalone number.
+if grep -qw -- "$_wpr_max" .claude/hooks/working-plan-reminder.sh; then
+  fail "NOW ROW TOO LONG: the hook restates the limit ($_wpr_max) instead of importing NOW_MAX_CHARS"
+else
+  pass "NOW ROW TOO LONG: the hook never restates the limit as a number"
+fi
+assert_one_json_doc "FIRE: the creation directive asks for the NOW row too" "$(echo '{"prompt":"x","session_id":"'"${_wpr_sid000a}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "exactly ONE live row whose Status cell starts with the word NOW"
+assert_one_json_doc "FIRE: the creation directive says where the status line cuts the NOW text" "$(echo '{"prompt":"x","session_id":"'"${_wpr_sid000a}"'"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)" "cuts item · status at NOW_MAX_CHARS in scripts/statusline.py"
 # SAFE: no session_id → silent (no un-clearable every-turn nag).
 out=$(echo '{"prompt":"do a thing"}' | CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)
 assert_empty "SAFE: no session_id → silent" "$out"
@@ -8639,6 +9125,72 @@ out=$(echo '{"prompt":"do a thing","session_id":"smk4wpx3"}' | SKIP_WORKING_PLAN
 assert_empty "SAFE: SKIP_WORKING_PLAN_REMINDER=1 → silent" "$out"
 sout=$(echo '{"prompt":"do a thing","session_id":"smk4wpx3"}' | SKIP_WORKING_PLAN_REMINDER=0 CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>/dev/null)
 assert_one_json_doc "FIRE: SKIP_WORKING_PLAN_REMINDER=0 does NOT bypass (and parses)" "$sout" "REVIEW LEDGER"
+# ARM 4, NOW ROW REMINDER (sessions kept forgetting to update the NOW row, so one line per typed message).
+# A fitting NOW row + an owner-typed prompt -> ONE doc quoting the row text and how long it has been unchanged.
+# The clock is controlled through the state file: the arms move its epoch back, then read the duration the
+# hook prints. Own state dir, own sids.
+_wpr_st="$_wpr_dir/arm4-state"; _wpr_sf="$_wpr_st/now-row-${_wpr_sid0020}.json"
+_wpr_shift() {  # <state file> <seconds> -> moves the stored epoch back by that many seconds, keeps the text
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["since"]-=int(sys.argv[2]); json.dump(d,open(p,"w"))' "$1" "$2"
+}
+_wpr_since() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["since"])' "$1" 2>/dev/null; }
+_wpr_text() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["text"])' "$1" 2>/dev/null; }
+printf '| Item | Status |\n|---|---|\n| build | NOW building the thing |\n' > "$_wpr_dir/plans/session-${_wpr_sid0020}-2000-01-01.md"
+sout=$(_wpr_owner_run ${_wpr_sid0020} "do a thing" "$_wpr_st")
+assert_one_json_doc "FIRE (arm 4): fitting NOW row, owner prompt → ONE doc quoting the row text" "$sout" "the now row of the status line reads: “build · building the thing”"
+assert_one_json_doc "FIRE (arm 4): first sighting → says so and states no age" "$sout" "(first seen just now)"
+assert_one_json_doc "FIRE (arm 4): the instruction is carried" "$sout" "If this message changes what this session is working on, move the NOW mark in this turn (edit the row in plans/session-${_wpr_sid0020}-2000-01-01.md); if it does not, leave it."
+assert_contains "FIRE (arm 4): hookEventName is UserPromptSubmit" "$sout" '"hookEventName": "UserPromptSubmit"'
+assert_eq "FIRE (arm 4): the state file records the text" "build · building the thing" "$(_wpr_text "$_wpr_sf")"
+_wpr_shift "$_wpr_sf" $((2 * 86400 + 3 * 3600 + 60)); _wpr_s0=$(_wpr_since "$_wpr_sf")
+assert_one_json_doc "FIRE (arm 4): same text on the next prompt → the age grows (2d 3h, statusline duration format)" "$(_wpr_owner_run ${_wpr_sid0020} "next thing" "$_wpr_st")" "(unchanged for 2d 3h)"
+assert_eq "FIRE (arm 4): same text → the stored epoch is not reset" "$_wpr_s0" "$(_wpr_since "$_wpr_sf")"
+_wpr_shift "$_wpr_sf" 3600
+assert_one_json_doc "FIRE (arm 4): one more hour on the same text → 2d 4h" "$(_wpr_owner_run ${_wpr_sid0020} "x" "$_wpr_st")" "(unchanged for 2d 4h)"
+printf '| Item | Status |\n|---|---|\n| review | NOW waiting on the hub |\n' > "$_wpr_dir/plans/session-${_wpr_sid0020}-2000-01-01.md"
+sout=$(_wpr_owner_run ${_wpr_sid0020} "x" "$_wpr_st")
+assert_one_json_doc "FIRE (arm 4): the text changed → the clock resets (first seen just now)" "$sout" "reads: “review · waiting on the hub” (first seen just now)"
+assert_eq "FIRE (arm 4): the text changed → the state holds the new text" "review · waiting on the hub" "$(_wpr_text "$_wpr_sf")"
+assert_eq "FIRE (arm 4): the text changed → the stored epoch is now (within 60s)" "1" "$(( $(date +%s) - $(_wpr_since "$_wpr_sf") < 60 ? 1 : 0 ))"
+# Owner-typed prompts only: keep-warm-gate.py HARNESS_PREFIXES decides, the same test that gate uses for "the owner spoke".
+assert_empty "SAFE (arm 4): a keep-warm ping → silent" "$(_wpr_owner_run ${_wpr_sid0020} "[keep-warm] automated cache keep-alive" "$_wpr_st")"
+for _wpr_p in "<task-notification><task-id>b1</task-id></task-notification>" "  <task-notification> leading space" "<cross-session-message from=\"x\">hi" "<agent-message from=\"y\">" "# Autonomous loop tick" "[Owner-authorized one-shot] run the wrap" "Your claude.ai usage limit was reset" "Auto resume" "Another Claude session sent a message: <agent-message from=\"x\">ping"; do
+  assert_empty "SAFE (arm 4): harness prompt '${_wpr_p:0:30}' → silent" "$(_wpr_owner_run ${_wpr_sid0020} "$_wpr_p" "$_wpr_st")"
+done
+assert_one_json_doc "FIRE (arm 4): an owner prompt that only MENTIONS <task-notification> still gets the line" "$(_wpr_owner_run ${_wpr_sid0020} "why did that <task-notification> arrive" "$_wpr_st")" "move the NOW mark in this turn"
+# A row moved during a harness turn is dated from that turn: the state follows it even though nothing is printed.
+_wpr_shift "$_wpr_sf" 86400
+printf '| Item | Status |\n|---|---|\n| fold | NOW folding the verdict |\n' > "$_wpr_dir/plans/session-${_wpr_sid0020}-2000-01-01.md"
+assert_empty "SAFE (arm 4): notification turn after a row move → silent" "$(_wpr_owner_run ${_wpr_sid0020} "<task-notification> done" "$_wpr_st")"
+assert_eq "FIRE (arm 4): notification turn after a row move → the state already holds the new text" "fold · folding the verdict" "$(_wpr_text "$_wpr_sf")"
+# A quote, a backslash and a non-ASCII character in the row reach the parsed context intact.
+printf '| Item | Status |\n|---|---|\n| say "hi" \\\\ café | NOW done-ish |\n' > "$_wpr_dir/plans/session-${_wpr_sid0021}-2000-01-01.md"
+assert_one_json_doc "FIRE (arm 4): a quote, a backslash and an e-acute in the row still parse, text intact" "$(_wpr_owner_run ${_wpr_sid0021} "x" "$_wpr_st")" "reads: “say \"hi\" \\\\ café · done-ish”"
+# A corrupt state file → treated as no history, never an error and never a second document.
+printf 'not json' > "$_wpr_st/now-row-${_wpr_sid0021}.json"
+assert_one_json_doc "FIRE (arm 4): a corrupt state file → first seen just now, ONE doc" "$(_wpr_owner_run ${_wpr_sid0021} "x" "$_wpr_st")" "(first seen just now)"
+assert_one_json_doc "FIRE (arm 4): an owner message that only STARTS with the resume words still gets the line" "$(_wpr_owner_run ${_wpr_sid0021} "auto resume is broken, look at it" "$_wpr_st")" "move the NOW mark in this turn"
+# No history, plan last edited 3 days ago (every running session the day arm 4 lands) → the age is the plan's mtime, not "just now".
+printf '| Item | Status |\n|---|---|\n| old | NOW stale work |\n' > "$_wpr_dir/plans/session-${_wpr_sid0022}-2000-01-01.md"
+python3 -c 'import os,sys,time; t=time.time()-3*86400-120; os.utime(sys.argv[1],(t,t))' "$_wpr_dir/plans/session-${_wpr_sid0022}-2000-01-01.md"
+assert_one_json_doc "FIRE (arm 4): no history, plan untouched 3 days → (unchanged for 3d 0h), never first seen just now" "$(_wpr_owner_run ${_wpr_sid0022} "x" "$_wpr_st")" "(unchanged for 3d 0h)"
+assert_one_json_doc "FIRE (arm 4): a state dir that cannot be written → the line still comes, ONE doc" "$(_wpr_owner_run ${_wpr_sid0020} "x" "$_wpr_sf")" "move the NOW mark in this turn"
+# The write fails AFTER mkstemp (the state file path is a folder, so the rename fails): the line still comes,
+# and the temp file is removed rather than left behind as a .now-row-* orphan on every prompt.
+_wpr_st2="$_wpr_dir/arm4-state-dirtarget"; mkdir -p "$_wpr_st2/now-row-${_wpr_sid0023}.json"
+printf '| Item | Status |\n|---|---|\n| w | NOW write fails mid-way |\n' > "$_wpr_dir/plans/session-${_wpr_sid0023}-2000-01-01.md"
+assert_one_json_doc "FIRE (arm 4): the rename onto the state file fails → the line still comes, ONE doc" "$(_wpr_owner_run ${_wpr_sid0023} "x" "$_wpr_st2")" "move the NOW mark in this turn"
+assert_eq "SAFE (arm 4): a write that fails after mkstemp leaves no .now-row-* temp file" "0" "$(find "$_wpr_st2" -maxdepth 1 -name '.now-row-*' | wc -l | tr -d ' ')"
+# Arms 2 and 3 win, alone: neither carries the arm 4 line (one document, the arm's own).
+case "$(_wpr_owner_run ${_wpr_sid0006} "do a thing" "$_wpr_st")" in *"move the NOW mark in this turn"*) fail "arm 2 (NO NOW ROW) also carries the arm 4 line" ;; *"NO NOW ROW"*) pass "arm 2 (NO NOW ROW) wins alone over arm 4" ;; *) fail "arm 2 (NO NOW ROW) did not fire on its fixture" ;; esac
+case "$(_wpr_owner_run ${_wpr_sid0011} "do a thing" "$_wpr_st")" in *"move the NOW mark in this turn"*) fail "arm 3 (TOO LONG) also carries the arm 4 line" ;; *"NOW ROW TOO LONG"*) pass "arm 3 (TOO LONG) wins alone over arm 4" ;; *) fail "arm 3 (TOO LONG) did not fire on its fixture" ;; esac
+assert_eq "SAFE (arm 4): arms 2 and 3 write no arm 4 state" "0" "$(ls "$_wpr_st"/now-row-${_wpr_sid0006}.json "$_wpr_st"/now-row-${_wpr_sid0011}.json 2>/dev/null | grep -c '')"
+assert_empty "SAFE (arm 4): SKIP_WORKING_PLAN_REMINDER=1 → silent" "$(echo '{"prompt":"x","session_id":"'"${_wpr_sid0020}"'"}' | SKIP_WORKING_PLAN_REMINDER=1 FF_STATE_DIR="$_wpr_st" CLAUDE_PROJECT_DIR="$_wpr_dir" bash .claude/hooks/working-plan-reminder.sh 2>&1)"
+# The gate module missing → arm 4 stays silent and arm 2 still fires (an arm 4 failure never reaches arms 2 and 3).
+_wpr_ng="$(mktemp -d)"; mkdir -p "$_wpr_ng/.claude/hooks" "$_wpr_ng/scripts"; cp .claude/hooks/working-plan-reminder.sh "$_wpr_ng/.claude/hooks/"; cp scripts/statusline.py "$_wpr_ng/scripts/"
+assert_empty "SAFE (arm 4): keep-warm-gate.py missing → arm 4 silent" "$(echo '{"prompt":"x","session_id":"'"${_wpr_sid0020}"'"}' | FF_STATE_DIR="$_wpr_st" CLAUDE_PROJECT_DIR="$_wpr_dir" bash "$_wpr_ng/.claude/hooks/working-plan-reminder.sh" 2>&1)"
+assert_one_json_doc "FIRE (arm 2): keep-warm-gate.py missing → the NO NOW ROW arm still fires" "$(echo '{"prompt":"x","session_id":"'"${_wpr_sid0006}"'"}' | FF_STATE_DIR="$_wpr_st" CLAUDE_PROJECT_DIR="$_wpr_dir" bash "$_wpr_ng/.claude/hooks/working-plan-reminder.sh" 2>/dev/null)" "NO NOW ROW"
+rm -rf "$_wpr_ng"
 rm -rf "$_wpr_dir"
 # FALLBACK RUNG: CLAUDE_PROJECT_DIR is UNSET in live sessions, so the
 # fallback IS the live path. From a SUBDIRECTORY of a scratch git repo, with CLAUDE_PROJECT_DIR unset,
@@ -8646,9 +9198,12 @@ rm -rf "$_wpr_dir"
 # the cwd) on stderr when it does not. A bare $(pwd) fallback fails both.
 _wpr_git="$(mktemp -d)"; git -C "$_wpr_git" init -q; mkdir -p "$_wpr_git/plans" "$_wpr_git/sub"
 _wpr_root="$(cd "$_wpr_git" && git rev-parse --show-toplevel)"
-touch "$_wpr_git/plans/session-smk4wpx4-2000-01-01.md"
-out=$(cd "$_wpr_git/sub" && echo '{"prompt":"x","session_id":"smk4wpx4"}' | env -u CLAUDE_PROJECT_DIR bash "$REPO_ROOT/.claude/hooks/working-plan-reminder.sh" 2>&1)
-assert_empty "SAFE (fallback rung): cwd = subdir, CLAUDE_PROJECT_DIR unset, plan at repo root → silent" "$out"
+printf '| build | NOW x |\n' > "$_wpr_git/plans/session-${_wpr_sid0004}-2000-01-01.md"
+out=$(cd "$_wpr_git/sub" && echo '{"prompt":"<task-notification> x","session_id":"'"${_wpr_sid0004}"'"}' | env -u CLAUDE_PROJECT_DIR bash "$REPO_ROOT/.claude/hooks/working-plan-reminder.sh" 2>&1)
+assert_empty "SAFE (fallback rung): cwd = subdir, CLAUDE_PROJECT_DIR unset, plan (with a NOW row) at repo root, harness prompt → silent" "$out"
+sout=$(cd "$_wpr_git/sub" && echo '{"prompt":"x","session_id":"'"${_wpr_sid0004}"'"}' | env -u CLAUDE_PROJECT_DIR -u FF_STATE_DIR bash "$REPO_ROOT/.claude/hooks/working-plan-reminder.sh" 2>/dev/null)
+assert_one_json_doc "FIRE (fallback rung): owner prompt → the arm 4 line names the plan relative to the repo ROOT" "$sout" "(edit the row in plans/session-${_wpr_sid0004}-2000-01-01.md)"
+assert_eq "FIRE (fallback rung): the arm 4 state lands under the repo ROOT, not the cwd" "1" "$([ -f "$_wpr_git/.claude/state/now-row-${_wpr_sid0004}.json" ] && [ ! -e "$_wpr_git/sub/.claude" ] && echo 1 || echo 0)"
 serr=$(cd "$_wpr_git/sub" && echo '{"prompt":"x","session_id":"smk4wpx5"}' | env -u CLAUDE_PROJECT_DIR bash "$REPO_ROOT/.claude/hooks/working-plan-reminder.sh" 2>&1 >/dev/null)
 assert_contains "FIRE (fallback rung): cwd = subdir, no plan → stderr names the repo ROOT it searched, not the cwd" "$serr" "$_wpr_root/plans/"
 rm -rf "$_wpr_git"
@@ -8663,6 +9218,9 @@ echo "=== standby-resume-check.sh (UserPromptSubmit — /standby resume directiv
 _sb_state="$(mktemp -d)"
 echo "1700000000 deadbeef" > "$_sb_state/session-standby-smk9stby"
 _sb_live0=$(grep -cF '"session":"smk9stby"' .claude/logs/standby-resume-fires.jsonl 2>/dev/null)
+# The .smoke sibling sits in the fleet-shared logs dir and is never deleted:
+# the positive control below is a before/after count of this fixture's rows, so an older run's rows cannot satisfy it.
+_sb_fires0=$(grep -cF '"session":"smk9stby"' .claude/logs/standby-resume-fires.smoke.jsonl 2>/dev/null)
 sout=$(printf '{"session_id":"SMK9STBY-1234","prompt":"hi"}' | FF_STATE_DIR="$_sb_state" bash .claude/hooks/standby-resume-check.sh 2>/dev/null)
 assert_contains "FIRE: standby marker → hookEventName is UserPromptSubmit" "$sout" '"hookEventName":"UserPromptSubmit"'
 assert_one_json_doc "FIRE: standby marker → ONE parseable doc, the lifecycle resume command survives in additionalContext" "$sout" "session-lifecycle.py resume"
@@ -8708,9 +9266,11 @@ touch "$_sb_state/review-hub-active-smk9stby"
 sout=$(printf '{"session_id":"SMK9STBY-1234","prompt":"hi"}' | FF_STATE_DIR="$_sb_state" bash .claude/hooks/standby-resume-check.sh 2>/dev/null)
 assert_one_json_doc "FIRE: a parked REVIEW HUB re-arms with --rebroadcast-hours 48 (review-hub Phase 2)" "$sout" "mail-listen --poll 30 --rebroadcast-hours 48"
 assert_one_json_doc "FIRE: a parked REVIEW HUB re-arms the staleness poller (the hub_extra clause)" "$sout" "hub-stale-request-poll.sh"
+assert_one_json_doc "FIRE: a parked REVIEW HUB re-arms the usage watch (review-hub § ⏸ step 9)" "$sout" "ub-usage-watch"
 sout=$(printf '{"session_id":"SMK9STBY-1234","prompt":"[Owner-authorized autonomous run — cron fired]"}' | FF_STATE_DIR="$_sb_state" bash .claude/hooks/standby-resume-check.sh 2>/dev/null)
 assert_one_json_doc "FIRE: an /autorun one-shot waking a parked HUB → --rebroadcast-hours 48" "$sout" "mail-listen --poll 30 --rebroadcast-hours 48"
 assert_one_json_doc "FIRE: an /autorun one-shot waking a parked HUB → the staleness poller" "$sout" "hub-stale-request-poll.sh"
+assert_one_json_doc "FIRE: an /autorun one-shot waking a parked HUB → the usage watch" "$sout" "ub-usage-watch"
 rm -f "$_sb_state/review-hub-active-smk9stby"
 sout=$(printf '{"session_id":"SMK9STBY-1234","prompt":"wake up"}' | FF_STATE_DIR="$_sb_state" bash .claude/hooks/standby-resume-check.sh 2>/dev/null)
 assert_one_json_doc "CONTROL: an owner-typed prompt → the resume directive" "$sout" "THIS PROMPT ENDS IT"
@@ -8732,7 +9292,7 @@ done
 # smoke log must (positive control) — keyed on the fixture sid, never a before/after line count of a shared log.
 _sb_live=$(grep -cF '"session":"smk9stby"' .claude/logs/standby-resume-fires.jsonl 2>/dev/null)
 assert_eq "fire-log: smoke fires never reach the live standby-resume-fires.jsonl (fixture-sid delta)" "${_sb_live0:-0}" "${_sb_live:-0}"
-_sb_fires=$(grep -cF '"session":"smk9stby"' .claude/logs/standby-resume-fires.smoke.jsonl 2>/dev/null); [ "${_sb_fires:-0}" -gt 0 ] && pass "fire-log: smoke fires land in the .smoke log (positive control)" || fail "fire-log: smoke fires land in the .smoke log (positive control) — read ${_sb_fires:-0}"
+_sb_fires=$(grep -cF '"session":"smk9stby"' .claude/logs/standby-resume-fires.smoke.jsonl 2>/dev/null); [ "${_sb_fires:-0}" -gt "${_sb_fires0:-0}" ] && pass "fire-log: smoke fires land in the .smoke log (positive control, this run's rows)" || fail "fire-log: smoke fires land in the .smoke log (positive control) — read ${_sb_fires:-0}, ${_sb_fires0:-0} before this run"
 # session-start.sh: the STANDBY branch prints the parked line and SUPPRESSES the arm directive; the same
 # sid with no marker is the control and must invert both.
 out=$(echo '{"session_id":"SMK9STBY-1234","source":"resume"}' | FF_STATE_DIR="$_sb_state" bash .claude/hooks/session-start.sh 2>&1)
@@ -8830,7 +9390,7 @@ FF_STATE_DIR="$_sb_pr" FF_MANIFEST_DIR="$_sb_pr/m" FF_SESSIONS_DIR="$_sb_pr/s" p
 assert_eq "prune: a PARKED seat's manifest survives a 24h-idle jsonl" "1" "$(ls "$_sb_pr/m" | grep -c '^smk9prkd')"
 assert_eq "CONTROL: an unparked 24h-idle manifest is pruned" "0" "$(ls "$_sb_pr/m" | grep -c '^smk9idle')"
 rm -rf "$_sb_pr"
-rm -rf "$_sb_state" "$_sb_root" "$_sb_lc"; rm -f .claude/logs/standby-resume-fires.smoke.jsonl
+rm -rf "$_sb_state" "$_sb_root" "$_sb_lc"
 
 echo ""
 echo "=== band-o-inject.sh (UserPromptSubmit — the Band-O orchestrator band, 2-band split 2026-07-12) ==="
@@ -10151,7 +10711,7 @@ fi
 out=$(cat "$PCP_DIR/post-compact-pending-smoketest-pcp" 2>/dev/null)
 assert_contains "marker carries trigger metadata (trigger=auto focus=no)" "$out" "trigger=auto focus=no"
 out=$(printf '{"session_id":"smoketest-pcp","prompt":"continue"}' | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
-assert_contains "FIRE reader surfaces pending marker" "$out" " PENDING"
+assert_contains "FIRE reader surfaces pending marker" "$out" "POST-COMPACT PENDING"
 
 # --- the fire log must stay VALID JSON when the operator's text contains `"` or `\` ---
 # The marker line carries `focus_args=<the operator's own prose>` since 2026-09-09, and it was
@@ -10325,8 +10885,8 @@ assert_empty "SAFE reader silent on missing session_id" "$out"
 # exists — a fire-once regression would pass the single-fire assertion above.
 out2=$(printf '{"session_id":"smoketest-pcp","prompt":"again"}' | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
 out3=$(printf '{"session_id":"smoketest-pcp","prompt":"third"}' | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
-assert_contains "FIRE reader re-fires on 2nd prompt (persistent until cleared)" "$out2" " PENDING"
-assert_contains "FIRE reader re-fires on 3rd prompt" "$out3" " PENDING"
+assert_contains "FIRE reader re-fires on 2nd prompt (persistent until cleared)" "$out2" "POST-COMPACT PENDING"
+assert_contains "FIRE reader re-fires on 3rd prompt" "$out3" "POST-COMPACT PENDING"
 # DEFERRED (by rule, wait for the real compaction): once /post-compact Step 1 has run
 # `post-compact-deferral.py decide` and deferred an EARLY hook fire (Claude Code's PreCompact fired
 # with trigger=auto under the compact point; no compaction landed), the reader prints one quiet line
@@ -10341,10 +10901,14 @@ assert_contains "FIRE reader re-fires on 3rd prompt" "$out3" " PENDING"
 python3 scripts/post-compact-deferral.py decide --sid smoketest-pcp --state-dir "$PCP_DIR" --tx "$PCP_DIR/smoketest-pcp.jsonl" >/dev/null 2>&1
 _pcp_payload() { printf '{"session_id":"smoketest-pcp","prompt":"%s","transcript_path":"%s"}' "$1" "$PCP_DIR/smoketest-pcp.jsonl"; }
 _pcp_dr0=$(grep -F '"session":"smoketest-pcp"' "$REPO_ROOT/.claude/logs/post-compact-pending-fires.smoke.jsonl" 2>/dev/null | grep -c -F '"deferred":true'); _pcp_dr0=${_pcp_dr0:-0}
-outd=$(_pcp_payload deferred | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
+printf '{"context_tokens":707000,"compact_threshold":727000}' > "$PCP_DIR/statusline-smoketes.json"
+outd=$(_pcp_payload deferred | env -u CONTEXT_SHOWN_WINDOW COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
+assert_contains "DEFERRED reader states the shown window, not the real point" "$outd" "context 707000 of 1000000 tokens"
+case "$outd" in *727000*) fail "DEFERRED reader leaked the real compaction point";; *) pass "DEFERRED reader keeps the real compaction point off the model";; esac
 assert_contains "DEFERRED reader prints the early-fire line once" "$outd" "no recovery is owed until one lands"
 assert_contains "DEFERRED reader names the trigger it read from the marker" "$outd" "(trigger: auto)"
-case "$outd" in *" PENDING"*) fail "DEFERRED reader still printed the recovery demand";; *) pass "DEFERRED reader drops the recovery demand";; esac
+assert_contains "DEFERRED reader tells the seat to keep working, since waiting does not bring the compaction" "$outd" "Keep working meanwhile: waiting does not bring it sooner"
+case "$outd" in *"POST-COMPACT PENDING"*) fail "DEFERRED reader still printed the recovery demand";; *) pass "DEFERRED reader drops the recovery demand";; esac
 if grep -qF 'said=compacted=' "$PCP_DIR/post-compact-deferred-smoketest-pcp"; then pass "DEFERRED reader records said=<marker> in the breadcrumb"; else fail "DEFERRED reader left no said= line in the breadcrumb"; fi
 outd2=$(_pcp_payload deferred-again | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
 if [ -z "$outd2" ]; then pass "DEFERRED reader is silent on the next turn (said once per early fire)"; else fail "DEFERRED reader repeated its line on the next turn: $outd2"; fi
@@ -10353,8 +10917,10 @@ if [ "$_pcp_deferred_rows" -ge 2 ]; then pass "silent DEFERRED turn still logs i
 # A manual /compact refused at the session limit leaves the same marker: a changed marker is a new
 # fire, so the line is said again and names trigger=manual. A trigger hardcoded to "auto" passes the arm above.
 _pcp_m="$PCP_DIR/post-compact-pending-smoketest-pcp"; _pcp_orig=$(cat "$_pcp_m"); printf '%s\n' "${_pcp_orig/trigger=auto/trigger=manual}" > "$_pcp_m"
-outdm=$(_pcp_payload deferred-manual | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
+outdm=$(_pcp_payload deferred-manual | CONTEXT_SHOWN_WINDOW=0 COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
+assert_contains "DEFERRED reader with CONTEXT_SHOWN_WINDOW=0 states the real point" "$outdm" "context 707000 of 727000 tokens"
 assert_contains "DEFERRED reader names trigger=manual for a refused manual /compact" "$outdm" "(trigger: manual)"
+case "$outdm" in *"Keep working meanwhile"*) fail "DEFERRED reader tells the seat to keep a refused manual /compact from the owner";; *) pass "DEFERRED reader keeps the auto-only keep-working clause off a refused manual /compact";; esac
 # The said= check is a WHOLE-LINE match: a new marker that is a prefix of an earlier said= line (same second,
 # shorter focus_args) is a new fire (found in review).
 printf '%s\n' "${_pcp_orig%?}" > "$_pcp_m"
@@ -10362,14 +10928,14 @@ outdp=$(_pcp_payload deferred-prefix | COMPACT_STATE_DIR="$PCP_DIR" bash .claude
 assert_contains "DEFERRED reader says a new marker that is a PREFIX of an earlier said= line (whole-line match)" "$outdp" "no recovery is owed until one lands"
 printf '%s\n' "$_pcp_orig" > "$_pcp_m"
 outn=$(printf '{"session_id":"smoketest-pcp","prompt":"no-transcript-path"}' | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
-assert_contains "no transcript_path in the payload (default path unreadable) -> the demand, never the quiet line" "$outn" " PENDING"
+assert_contains "no transcript_path in the payload (default path unreadable) -> the demand, never the quiet line" "$outn" "POST-COMPACT PENDING"
 printf '{"type":"system","subtype":"compact_boundary","timestamp":"2999-01-01T00:00:00.000Z","compactMetadata":{"trigger":"auto","precomputed":true,"durationMs":5}}\n' >> "$PCP_DIR/smoketest-pcp.jsonl"
 outb=$(_pcp_payload landed | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
-assert_contains "a boundary newer than the marker lands -> recovery demand is back" "$outb" " PENDING"
+assert_contains "a boundary newer than the marker lands -> recovery demand is back" "$outb" "POST-COMPACT PENDING"
 : > "$PCP_DIR/smoketest-pcp.jsonl"
 rm -f "$PCP_DIR/post-compact-deferred-smoketest-pcp"
 outr=$(_pcp_payload undeferred | COMPACT_STATE_DIR="$PCP_DIR" bash .claude/hooks/post-compact-pending-check.sh 2>&1)
-assert_contains "breadcrumb removed -> recovery demand is back" "$outr" " PENDING"
+assert_contains "breadcrumb removed -> recovery demand is back" "$outr" "POST-COMPACT PENDING"
 # GC BOUNDARY (HIGH): the only DESTRUCTIVE path — a sign/threshold flip
 # (+2880→-2880) would delete FRESH markers while the suite stays green.
 touch "$PCP_DIR/post-compact-pending-ancient-peer"
@@ -10377,7 +10943,7 @@ touch -t 202601010000 "$PCP_DIR/post-compact-pending-ancient-peer"
 # A WAITING peer: 49 h old with a deferral breadcrumb under 30 days keeps
 # all three files; a peer whose breadcrumb is past 30 days is abandoned and loses all three.
 for _f in pending cleared deferred; do touch "$PCP_DIR/post-compact-$_f-waiting-peer"; done
-touch -t "$(date -v-49H +%Y%m%d%H%M)" "$PCP_DIR"/post-compact-*-waiting-peer
+touch -t "$(date -v-49H +%Y%m%d%H%M 2>/dev/null || date -d '49 hours ago' +%Y%m%d%H%M)" "$PCP_DIR"/post-compact-*-waiting-peer
 for _f in pending cleared deferred; do touch "$PCP_DIR/post-compact-$_f-abandoned-peer"; done
 touch -t 202601010000 "$PCP_DIR"/post-compact-*-abandoned-peer
 touch "$PCP_DIR/post-compact-pending-own-old"
@@ -10586,6 +11152,7 @@ scw_fire() { printf '{"session_id":"smoke-scw-1111","transcript_path":"/x/t.json
 assert_one_json_doc "FIRE: SubagentStart → ONE parseable document carrying the cache-window paragraph" "$(scw_fire | CLAUDE_PROJECT_DIR="$SCW_T" bash .claude/hooks/subagent-cache-window-inject.sh 2>/dev/null)" "CACHE WINDOW"
 assert_contains "FIRE: the fires line records the payload's agent type" "$(cat "$SCW_T/.claude/logs/subagent-cache-window-inject.jsonl" 2>/dev/null)" '"agent_type": "Explore"'
 assert_one_json_doc "FIRE: a non-JSON payload still delivers ONE document" "$(printf 'not json' | CLAUDE_PROJECT_DIR="$SCW_T" bash .claude/hooks/subagent-cache-window-inject.sh 2>/dev/null)" "CACHE WINDOW"
+assert_contains "FIRE: the paragraph carries the keep-warm timer and its cap (2026-12-14)" "$(scw_fire | CLAUDE_PROJECT_DIR="$SCW_T" bash .claude/hooks/subagent-cache-window-inject.sh 2>/dev/null)" "exec sleep 240"
 scw_rc=$(scw_fire | CLAUDE_PROJECT_DIR="$SCW_T" bash .claude/hooks/subagent-cache-window-inject.sh >/dev/null 2>&1; echo $?)
 assert_eq "FIRE: exit 0 (SubagentStart cannot stop a dispatch)" "0" "$scw_rc"
 assert_empty "BYPASS: SKIP_SUBAGENT_CACHE_WINDOW_INJECT=1 → nothing on the model channel" "$(scw_fire | SKIP_SUBAGENT_CACHE_WINDOW_INJECT=1 CLAUDE_PROJECT_DIR="$SCW_T" bash .claude/hooks/subagent-cache-window-inject.sh 2>/dev/null)"
@@ -10746,7 +11313,11 @@ echo "=== agent-dispatch-memory-guard.sh (thrash gate + flight recorder) ==="
 # was ~2x. Every invocation below carries CLAUDE_HOOK_SMOKE=1 and every read keys on the
 # `.smoke.jsonl` sibling; the hook also routes an INJECTED-pressure record there structurally, so
 # an arm added later without the flag cannot silently re-pollute the calibration denominator.
-_amg_last() { tail -1 .claude/logs/agent-dispatch-memory.smoke.jsonl; }
+# Keyed on a RUN-UNIQUE description, never `tail -1`: the
+# smoke sibling is shared by every smoke run and accumulates, so a position read could return another
+# run's record, and a lost invocation must read EMPTY and go red, not pass on an older line.
+_AMG_RUN="r$$t$(date +%s)"
+_amg_last() { grep -F "\"agent\":\"$1-$_AMG_RUN\"" .claude/logs/agent-dispatch-memory.smoke.jsonl 2>/dev/null | tail -1; }
 # ⚠️ DARWIN-GATED — and these two arms shipped OUTSIDE the gate for ~3 hours on 2026-08-01,
 # directly above the comment at the next block that exists to explain why they must not be.
 # The hook exits at its own `uname` gate on non-Darwin BEFORE it writes any log line, so on the
@@ -10757,34 +11328,34 @@ _amg_last() { tail -1 .claude/logs/agent-dispatch-memory.smoke.jsonl; }
 # touching this block. The general form is in the block below; this comment records that the form
 # was already written down and got reproduced anyway, one screen above it.
 if [ "$(uname)" = "Darwin" ]; then
-  echo '{"tool_name":"Agent","tool_input":{"description":"smoke-synthetic-stamp-real"}}' \
+  echo "{\"tool_name\":\"Agent\",\"tool_input\":{\"description\":\"smoke-synthetic-stamp-real-$_AMG_RUN\"}}" \
     | CLAUDE_HOOK_SMOKE=1 bash .claude/hooks/agent-dispatch-memory-guard.sh >/dev/null 2>&1
-  out=$(_amg_last)
+  out=$(_amg_last smoke-synthetic-stamp-real)
   assert_contains "FIRE: a REAL dispatch is stamped synthetic:false" "$out" '"synthetic":false'
-  echo '{"tool_name":"Agent","tool_input":{"description":"smoke-synthetic-stamp-fake"}}' \
+  echo "{\"tool_name\":\"Agent\",\"tool_input\":{\"description\":\"smoke-synthetic-stamp-fake-$_AMG_RUN\"}}" \
     | CLAUDE_HOOK_SMOKE=1 FF_AGENT_MEMGUARD_FAKE_PRESSURE_GB=40.00 bash .claude/hooks/agent-dispatch-memory-guard.sh >/dev/null 2>&1
-  out=$(_amg_last)
+  out=$(_amg_last smoke-synthetic-stamp-fake)
   assert_contains "FIRE: an INJECTED-pressure dispatch is stamped synthetic:true" "$out" '"synthetic":true'
   # ⛔ SMOKE ROUTING (2026-09-13). PREDICATE, never a before/after delta on the production recorder —
   # that file is written by every live dispatch in the fleet, so a delta would attribute peers'
   # writes to this suite. Key on the fixture's OWN description marker: exact, immune to a
   # concurrent real dispatch, and the production-side count stays 0 across re-runs (the smoke log
   # accumulates, which is why that side reads the LAST matching line rather than a count).
-  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-a6-routing"}}' \
+  printf '%s' "{\"tool_name\":\"Agent\",\"tool_input\":{\"description\":\"smoke-a6-routing-$_AMG_RUN\"}}" \
     | CLAUDE_HOOK_SMOKE=1 bash .claude/hooks/agent-dispatch-memory-guard.sh >/dev/null 2>&1
   assert_contains "amg: smoke routing — a smoke dispatch lands in the .smoke.jsonl sibling" \
-    "$(grep -F '"agent":"smoke-a6-routing"' .claude/logs/agent-dispatch-memory.smoke.jsonl 2>/dev/null | tail -1)" '"agent":"smoke-a6-routing"'
-  _amg_prod=$(grep -cF '"agent":"smoke-a6-routing"' .claude/logs/agent-dispatch-memory.jsonl 2>/dev/null); _amg_prod=${_amg_prod:-0}
+    "$(_amg_last smoke-a6-routing)" "\"agent\":\"smoke-a6-routing-$_AMG_RUN\""
+  _amg_prod=$(grep -cF "\"agent\":\"smoke-a6-routing-$_AMG_RUN\"" .claude/logs/agent-dispatch-memory.jsonl 2>/dev/null); _amg_prod=${_amg_prod:-0}
   assert_eq "amg: smoke routing — ...and NOTHING of it reaches the production flight recorder" "0" "$_amg_prod"
   # STRUCTURAL BACKSTOP, keyed on what MAKES a record synthetic rather than on a flag a future arm
   # has to remember: an INJECTED-pressure record routes to the sibling with NO flag set, so an arm
   # added later that forgets CLAUDE_HOOK_SMOKE cannot silently re-pollute the calibration denominator.
-  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-a6-backstop"}}' \
+  printf '%s' "{\"tool_name\":\"Agent\",\"tool_input\":{\"description\":\"smoke-a6-backstop-$_AMG_RUN\"}}" \
     | FF_AGENT_MEMGUARD_FAKE_PRESSURE_GB=40 bash .claude/hooks/agent-dispatch-memory-guard.sh >/dev/null 2>&1
-  _amg_bs=$(grep -cF '"agent":"smoke-a6-backstop"' .claude/logs/agent-dispatch-memory.jsonl 2>/dev/null); _amg_bs=${_amg_bs:-0}
+  _amg_bs=$(grep -cF "\"agent\":\"smoke-a6-backstop-$_AMG_RUN\"" .claude/logs/agent-dispatch-memory.jsonl 2>/dev/null); _amg_bs=${_amg_bs:-0}
   assert_eq "amg: smoke-routing backstop — an INJECTED-pressure record stays OUT of the production log with no flag set" "0" "$_amg_bs"
   assert_contains "amg: smoke-routing backstop — ...and IS recorded, in the .smoke.jsonl sibling" \
-    "$(grep -F '"agent":"smoke-a6-backstop"' .claude/logs/agent-dispatch-memory.smoke.jsonl 2>/dev/null | tail -1)" '"synthetic":true'
+    "$(_amg_last smoke-a6-backstop)" '"synthetic":true'
 else
  # NO-SILENT-CAPS: a bounded run must say what it
   # dropped. Without this, Linux CI reports a lower pass total than a local Darwin run with no
@@ -10842,8 +11413,8 @@ if [ "$(uname)" = "Darwin" ]; then
   # dispatch appending between an arm's invocation and its read flakes the arm, and the
   # page-size pin was vacuously satisfiable by the failopen arm's own record. Key each read
   # on the arm's OWN description marker instead; a LOST invocation now reads EMPTY and REDs.
-  amg_last() { grep -F "\"agent\":\"$1\"" "$AMG_LOG" | tail -1; }
-  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-realparse"}}' | CLAUDE_HOOK_SMOKE=1 bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
+  amg_last() { grep -F "\"agent\":\"$1-$_AMG_RUN\"" "$AMG_LOG" 2>/dev/null | tail -1; }
+  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-realparse-'"$_AMG_RUN"'"}}' | CLAUDE_HOOK_SMOKE=1 bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
   assert_contains "amg: REAL-PARSE happy — live measurement logs parse_error:false" \
     "$(amg_last smoke-realparse)" '"parse_error":false'
   assert_contains "amg: REAL-PARSE happy — swap_gb numeric (shape, not value)" \
@@ -10860,7 +11431,7 @@ if [ "$(uname)" = "Darwin" ]; then
   # passed locally only because a warm .claude/logs/ already held a prior run's record --
   # green on a developer box, RED on a clean clone, which is where it matters. Measured
   # in a detached worktree: FAIL 1, this assert. Generate first, then assert.
-  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-decision-deny"}}' | CLAUDE_HOOK_SMOKE=1 FF_AGENT_MEMGUARD_FAKE_PRESSURE_GB=40 bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
+  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-decision-deny-'"$_AMG_RUN"'"}}' | CLAUDE_HOOK_SMOKE=1 FF_AGENT_MEMGUARD_FAKE_PRESSURE_GB=40 bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
   assert_contains "amg: RECORD carries a decision field (allow|deny — presence, not value)" \
     "$(amg_last smoke-decision-deny | grep -oE '"decision":"(allow|deny)"')" '"decision":"'
   assert_contains "amg: RECORD carries decision:deny on a fired gate" \
@@ -10868,7 +11439,7 @@ if [ "$(uname)" = "Darwin" ]; then
   # locale pin (post-mortem): a comma-decimal ambient locale must neither kill the parse
   # (deny branch unreachable via PARSE_ERROR fail-open) nor corrupt the JSON number slots.
   # Mutation: strip the hook's `export LC_ALL=C` pin → this REDs (parse_error:true under de_DE).
-  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-locale-pin"}}' | CLAUDE_HOOK_SMOKE=1 LC_ALL=de_DE.UTF-8 bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
+  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-locale-pin-'"$_AMG_RUN"'"}}' | CLAUDE_HOOK_SMOKE=1 LC_ALL=de_DE.UTF-8 bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
   assert_contains "amg: LOCALE — comma-decimal ambient locale still real-parses (LC_ALL=C pin)" \
     "$(amg_last smoke-locale-pin)" '"parse_error":false'
   # FAIL-OPEN mutation arm: stubs make BOTH measurement commands emit nothing -> parse_error:true + silent allow
@@ -10876,7 +11447,7 @@ if [ "$(uname)" = "Darwin" ]; then
   printf '#!/bin/sh\nexit 0\n' > "$AMG_STUB/sysctl"; printf '#!/bin/sh\nexit 0\n' > "$AMG_STUB/vm_stat"
   chmod +x "$AMG_STUB/sysctl" "$AMG_STUB/vm_stat"
   assert_empty "amg: FAIL-OPEN — unmeasurable pressure allows silently (no deny)" \
-    "$(printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-failopen"}}' | CLAUDE_HOOK_SMOKE=1 PATH="$AMG_STUB:$PATH" bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh")"
+    "$(printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-failopen-'"$_AMG_RUN"'"}}' | CLAUDE_HOOK_SMOKE=1 PATH="$AMG_STUB:$PATH" bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh")"
   assert_contains "amg: FAIL-OPEN — the gap is LOGGED as parse_error:true" \
     "$(amg_last smoke-failopen)" '"parse_error":true'
   # Page-size regression pin: sysctl VALID, vm_stat missing the page-size line -> the compressor half
@@ -10885,7 +11456,7 @@ if [ "$(uname)" = "Darwin" ]; then
   printf '#!/bin/sh\necho "total = 4096.00M  used = 3024.12M  free = 1071.88M  (encrypted)"\n' > "$AMG_STUB2/sysctl"
   printf '#!/bin/sh\necho "Pages occupied by compressor:  123456."\n' > "$AMG_STUB2/vm_stat"
   chmod +x "$AMG_STUB2/sysctl" "$AMG_STUB2/vm_stat"
-  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-p21pin"}}' | CLAUDE_HOOK_SMOKE=1 PATH="$AMG_STUB2:$PATH" bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
+  printf '%s' '{"tool_name":"Agent","tool_input":{"description":"smoke-p21pin-'"$_AMG_RUN"'"}}' | CLAUDE_HOOK_SMOKE=1 PATH="$AMG_STUB2:$PATH" bash "$REPO_ROOT/.claude/hooks/agent-dispatch-memory-guard.sh" >/dev/null
   assert_contains "amg: page-size pin — pagesize-less vm_stat fails LOUD (parse_error:true), never a silent 0.00" \
     "$(amg_last smoke-p21pin)" '"parse_error":true'
   rm -rf "$AMG_STUB" "$AMG_STUB2"
@@ -10942,6 +11513,8 @@ if bash "$REPO_ROOT/scripts/smoke-test-session-mail.sh" >/tmp/ff-mailsmoke.log 2
   pass "session-mail smoke (18 assertions) clean"
 else
   fail "session-mail smoke FAILED (see /tmp/ff-mailsmoke.log)"
+  # The log dies with a CI runner, so print its failing lines here (found in review).
+  grep -E '✗|FAIL|Traceback|Error' /tmp/ff-mailsmoke.log 2>/dev/null | head -25 | sed 's/^/    session-mail: /'
 fi
 
 # --- git hooks wiring tripwire (catches the silent-dormancy class: core.hooksPath
@@ -11283,7 +11856,7 @@ echo "=== keep-warm-gate.py + keep-warm-tool-deny.sh (UserPromptSubmit gate + Pr
 _kw_out=$(python3 scripts/keep-warm-gate-test.py 2>&1); _kw_rc=$?
 assert_eq "keep-warm gate: scripts/keep-warm-gate-test.py exits 0 (read its output on failure)" "0" "$_kw_rc"
 [ "$_kw_rc" = 0 ] || printf '%s\n' "$_kw_out" | grep -F 'FAIL' | head -10
-_kw_state=$(cd "$(mktemp -d)" && pwd -P)
+_kw_state=$(_fx_root)
 printf '%s\n' "$(date +%s)" > "$_kw_state/keep-warm-turn-kwsmoke1"
 _kw_deny=$(printf '{"session_id":"KWSMOKE1-x","tool_name":"Bash","tool_input":{"command":"ls"}}' | FF_STATE_DIR="$_kw_state" bash .claude/hooks/keep-warm-tool-deny.sh 2>/dev/null)
 assert_one_json_doc "PARSE: keep-warm-tool-deny.sh on a ping turn → ONE parseable PreToolUse deny doc, its reason survives" "$_kw_deny" "keep-warm ping turn"
@@ -11310,7 +11883,7 @@ printf 'compacted=2026-10-08 00:00:00 UTC trigger=auto focus=no focus_args=<none
 _kw_o=$(printf '{"session_id":"kwsmoke3-0000","prompt":"[keep-warm] automated cache keep-alive, scheduled by this session.","transcript_path":"/nonexistent"}' | COMPACT_STATE_DIR="$_kw_pcd" bash .claude/hooks/post-compact-pending-check.sh 2>/dev/null)
 assert_empty "SAFE: post-compact-pending-check.sh is silent on the keep-warm timer prompt" "$_kw_o"
 _kw_o=$(printf '{"session_id":"kwsmoke3-0000","prompt":"[keep-warm] why did that fire?","transcript_path":"/nonexistent"}' | COMPACT_STATE_DIR="$_kw_pcd" bash .claude/hooks/post-compact-pending-check.sh 2>/dev/null)
-assert_contains "FIRE: post-compact-pending-check.sh still demands the recovery on an owner prompt starting with the bare tag" "$_kw_o" " PENDING"
+assert_contains "FIRE: post-compact-pending-check.sh still demands the recovery on an owner prompt starting with the bare tag" "$_kw_o" "POST-COMPACT PENDING"
 rm -rf "$_kw_pcd"
 
 echo ""
@@ -11320,6 +11893,15 @@ echo "=== this-turn-claim-warn.py (Stop + UserPromptSubmit: a /eli5 or /explain 
 _ttc_out=$(python3 scripts/this-turn-claim-warn-test.py 2>&1); _ttc_rc=$?
 assert_eq "this-turn-claim: scripts/this-turn-claim-warn-test.py exits 0 (read its output on failure)" "0" "$_ttc_rc"
 [ "$_ttc_rc" = 0 ] || printf '%s\n' "$_ttc_out" | grep -F 'FAIL' | head -10
+echo ""
+echo "=== stop-guard.py (Stop: refuse a stop near compaction when Haiku reads announced work undone; 2026-12-10) ==="
+if smoke_section .claude/hooks/stop-guard.py "stop-guard.py"; then
+# Every allow branch, the block branch, the standing-watch exclusion and fail-open on each classifier failure live in
+# their own runner, against the REAL hook file, with a fake classifier verdict (no model call).
+_sg_out=$(python3 scripts/stop-guard-test.py 2>&1); _sg_rc=$?
+assert_eq "stop-guard: scripts/stop-guard-test.py exits 0 (read its output on failure)" "0" "$_sg_rc"
+[ "$_sg_rc" = 0 ] || printf '%s\n' "$_sg_out" | grep -F 'FAIL' | head -10
+fi
 echo ""
 echo "=== summary-unreviewed.py (/summary step 7: this seat's commits and whether each was sent for review) ==="
 # The 3 states (CRASH rc 2 / NOTHING-COMMITTED / rows), the mail-store suffix set, the FLOOR, touches, the aged hint, the
@@ -11335,7 +11917,7 @@ echo "=== auto-precompact-trigger.py (PostToolUse + UserPromptSubmit: direct /pr
 _apc_out=$(python3 scripts/auto-precompact-trigger-test.py 2>&1); _apc_rc=$?
 assert_eq "auto-precompact: scripts/auto-precompact-trigger-test.py exits 0 (read its output on failure)" "0" "$_apc_rc"
 [ "$_apc_rc" = 0 ] || printf '%s\n' "$_apc_out" | grep -F 'FAIL' | head -10
-_apc_state=$(cd "$(mktemp -d)" && pwd -P)
+_apc_state=$(_fx_root)
 printf '{"compact_threshold":727000}' > "$_apc_state/statusline-apcsmoke.json"
 : > "$_apc_state/auto-precompact-pilot-apcsmoke"
 printf '%s\n' '{"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":707000,"cache_creation_input_tokens":0,"output_tokens":0}}}' > "$_apc_state/tx.jsonl"
@@ -11348,7 +11930,7 @@ rm -rf "$_apc_state"
 
 echo ""
 echo "=== agent-dispatch-session-limit-guard.py (PreToolUse Agent + SendMessage: no helpers, and no batch of cold resumes, above 90% of the session limit) ==="
-_sl_state=$(cd "$(mktemp -d)" && pwd -P)
+_sl_state=$(_fx_root)
 _sl_now=$(date +%s)
 _sl_rec() { printf '{"ts": %s, "five_hour_pct": %s, "five_hour_resets_at": %s}' "$1" "$2" "$3" > "$_sl_state/statusline-slsmoke1.json"; }
 _sl_run() { printf '%s' "$1" | CLAUDE_HOOK_SMOKE=1 CLAUDE_PROJECT_DIR="$_sl_state" FF_STATE_DIR="$_sl_state" python3 .claude/hooks/agent-dispatch-session-limit-guard.py 2>/dev/null; }
@@ -11450,7 +12032,7 @@ assert_eq "WIRING: scripts/statusline.py exists for that statusLine to run" "yes
 # Resumes (above 90% a resume goes ahead when the helper's cache is warm OR it is not one
 # of a batch — fewer than BATCH_OTHERS=10 other dead helpers waiting on a resume). Fixture transcripts in the shape
 # scripts/limit-recovery.py scans; the guard reads that real scan (found beside the hook, not under the project dir).
-_sl_lrst=$(cd "$(mktemp -d)" && pwd -P)
+_sl_lrst=$(_fx_root)
 _sl_mk() {  # $1 subagents dir, $2 agent id, $3 minutes since its last live call (and its death), $4 model (default opus), $5 error text
   python3 - "$1" "$2" "$3" "$_sl_now" "${4:-claude-opus-5-5}" "${5:-}" <<'PY2'
 import json, os, sys, time
@@ -11529,7 +12111,7 @@ _sl_rec "$_sl_now" 95 $((_sl_now + 3600)); _sl_rs "$_sl_lrst/missing" "$(_sl_msg
 _sl_silent "SAFE: a resume whose session has no subagents directory → silent (fail open)"
 # The guard runs imported code: a print in it must not reach the hook's one JSON document, and a SystemExit raised in
 # it must not become exit 2 (a block). A copy of the guard beside a stand-in scripts/limit-recovery.py.
-_sl_fk=$(cd "$(mktemp -d)" && pwd -P); mkdir -p "$_sl_fk/.claude/hooks" "$_sl_fk/scripts"
+_sl_fk=$(_fx_root); mkdir -p "$_sl_fk/.claude/hooks" "$_sl_fk/scripts"
 cp .claude/hooks/agent-dispatch-session-limit-guard.py "$_sl_fk/.claude/hooks/"
 cat > "$_sl_fk/scripts/limit-recovery.py" <<'PY2'
 import os, sys
@@ -11550,8 +12132,93 @@ rm -rf "$_sl_lrst"
 rm -rf "$_sl_state"
 
 echo ""
+echo "=== agent-dispatch-disk-guard.py (PreToolUse Agent: no isolated helper while the repo's volume has under 10 GB free; 2026-11-14) ==="
+if smoke_section .claude/hooks/agent-dispatch-disk-guard.py "agent-dispatch-disk-guard.py"; then
+# No arm depends on the real disk: FF_AGENT_DISKGUARD_FAKE_FREE_GB replaces the reading (a number of GB; a
+# word stands for a reading that failed), and the one arm that lets the real reader run points it at a folder
+# that does not exist, where it can only raise. Every arm reads rc AND stdout, as the session-limit section
+# above does: exit 2 on PreToolUse blocks the launch with an empty reason.
+_dg_proj=$(_fx_root)
+_dg_fires="$_dg_proj/.claude/logs/disk-guard-dispatch-fires.smoke.jsonl"
+_dg_run() { printf '%s' "$2" | CLAUDE_HOOK_SMOKE=1 CLAUDE_PROJECT_DIR="$_dg_proj" FF_AGENT_DISKGUARD_FAKE_FREE_GB="$1" python3 .claude/hooks/agent-dispatch-disk-guard.py 2>/dev/null; }
+_dg_call() { _dg_o=$(_dg_run "$1" "$2"); _dg_rc=$?; }
+_dg_silent() { assert_empty "$1" "$_dg_o"; assert_eq "$1 — rc 0 (exit 2 would block the launch)" "0" "$_dg_rc"; }
+_dg_rows() { local n=0; [ -f "$_dg_fires" ] && n=$(wc -l < "$_dg_fires" | tr -d ' '); printf '%s' "${n:-0}"; }
+_dg_iso='{"session_id":"dgsmoke1-0000","tool_name":"Agent","tool_input":{"description":"smoke helper","isolation":"worktree","prompt":"read the file"}}'
+_dg_plain='{"session_id":"dgsmoke1-0000","tool_name":"Agent","tool_input":{"description":"smoke helper","prompt":"read the file"}}'
+_dg_remote='{"session_id":"dgsmoke1-0000","tool_name":"Agent","tool_input":{"description":"smoke helper","isolation":"remote","prompt":"read the file"}}'
+_dg_ord='{"session_id":"dgsmoke1-0000","tool_name":"Agent","tool_input":{"description":"smoke helper","isolation":"worktree","prompt":"read the file\nOWNER-ORDERED: run it, I am freeing space now"}}'
+_dg_bare='{"session_id":"dgsmoke1-0000","tool_name":"Agent","tool_input":{"description":"smoke helper","isolation":"worktree","prompt":"read the file\nOWNER-ORDERED:"}}'
+_dg_mention='{"session_id":"dgsmoke1-0000","tool_name":"Agent","tool_input":{"description":"smoke helper","isolation":"worktree","prompt":"a brief that mentions the OWNER-ORDERED: escape mid-line"}}'
+_dg_call 7.34 "$_dg_iso"
+assert_one_json_doc "PARSE: an isolated helper at 7.34 GB free → ONE parseable PreToolUse deny doc, the free space survives in its reason" "$_dg_o" "7.3 GB free"
+assert_contains "FIRE: an isolated helper at 7.34 GB free → permissionDecision deny" "$_dg_o" '"permissionDecision": "deny"'
+assert_contains "FIRE: the deny reason says what one isolated helper copies" "$_dg_o" "copies about 2 GB"
+assert_contains "FIRE: the deny reason names the dry run that lists what can go" "$_dg_o" '`python3 scripts/agent-worktree-reap.py` lists what can go'
+assert_contains "FIRE: ...and the --apply run that frees it" "$_dg_o" 'the same command with `--apply` saves each copy'
+assert_contains "FIRE: the deny reason gives the escape" "$_dg_o" 'a line in the prompt starting `OWNER-ORDERED:`'
+assert_eq "FIRE: the deny exits 0 (on exit 2 the harness drops the JSON reason)" "0" "$_dg_rc"
+assert_contains "FIRE: the deny is logged with the reading" "$(tail -1 "$_dg_fires" 2>/dev/null)" '"free_gb": 7.34, "decision": "deny"'
+_dg_call 9.99 "$_dg_iso"
+assert_contains "FIRE: 9.99 GB free (just under the floor) → deny" "$_dg_o" '"permissionDecision": "deny"'
+_dg_call 10 "$_dg_iso"
+_dg_silent "SAFE: exactly 10 GB free → silent (the guard denies BELOW 10)"
+_dg_call 385 "$_dg_iso"
+_dg_silent "SAFE: an isolated helper with 385 GB free → silent"
+_dg_n=$(_dg_rows); _dg_call 1 "$_dg_plain"
+_dg_silent "SAFE: a helper WITHOUT isolation at 1 GB free → silent (it makes no copy)"
+assert_eq "SAFE: ...and it wrote no fires row (2 rows before it: the two denies above)" "2|2" "$_dg_n|$(_dg_rows)"
+_dg_call 1 "$_dg_remote"
+_dg_silent "SAFE: isolation \"remote\" at 1 GB free → silent (no local copy)"
+_dg_call 1 "$_dg_ord"
+_dg_silent "SAFE: an isolated helper at 1 GB free with an OWNER-ORDERED: line → silent"
+assert_contains "FIRE: an ordered launch is logged WITH the owner's words (the audit trail of the escape)" "$(tail -1 "$_dg_fires" 2>/dev/null)" '"decision": "allow-owner-ordered", "order": "run it, I am freeing space now"'
+_dg_call 1 "$_dg_bare"
+assert_contains "FIRE: a bare OWNER-ORDERED: line with no words quotes nothing → still deny" "$_dg_o" '"permissionDecision": "deny"'
+_dg_call 1 "$_dg_mention"
+assert_contains "FIRE: OWNER-ORDERED: quoted mid-line is not an order → still deny" "$_dg_o" '"permissionDecision": "deny"'
+_dg_call unreadable "$_dg_iso"
+_dg_silent "SAFE: a free-space reading that failed → silent (an unreadable disk never costs a launch)"
+assert_contains "FIRE: ...and the failed reading is logged as allow-unreadable" "$(tail -1 "$_dg_fires" 2>/dev/null)" '"decision": "allow-unreadable"'
+_dg_call nan "$_dg_iso"
+_dg_silent "SAFE: a reading that is not a finite number → silent"
+_dg_call -1 "$_dg_iso"
+_dg_silent "SAFE: a negative reading is no reading (it would otherwise read as under the floor) → silent"
+assert_contains "FIRE: ...and it is logged as allow-unreadable, with the reading" "$(tail -1 "$_dg_fires" 2>/dev/null)" '"decision": "allow-unreadable", "error": "ValueError: free space reads -1.0"'
+_dg_o=$(printf '%s' "$_dg_iso" | env -u FF_AGENT_DISKGUARD_FAKE_FREE_GB CLAUDE_HOOK_SMOKE=1 CLAUDE_PROJECT_DIR="$_dg_proj/gone" python3 .claude/hooks/agent-dispatch-disk-guard.py 2>/dev/null); _dg_rc=$?
+_dg_silent "SAFE: the REAL reader raising (its folder does not exist) → silent"
+assert_contains "FIRE: ...logged as allow-unreadable, and not as an injected reading" "$(tail -1 "$_dg_proj/gone/.claude/logs/disk-guard-dispatch-fires.smoke.jsonl" 2>/dev/null)" '"synthetic": false, "decision": "allow-unreadable"'
+_dg_o=$(printf '%s' "$_dg_iso" | SKIP_AGENT_DISK_GUARD=1 CLAUDE_HOOK_SMOKE=1 CLAUDE_PROJECT_DIR="$_dg_proj" FF_AGENT_DISKGUARD_FAKE_FREE_GB=1 python3 .claude/hooks/agent-dispatch-disk-guard.py 2>/dev/null); _dg_rc=$?
+_dg_silent "SAFE: SKIP_AGENT_DISK_GUARD=1 (the owner's whole-session escape) at 1 GB free → silent"
+_dg_call 1 '{"session_id":"dgsmoke1-0000","tool_name":"Bash","tool_input":{"command":"ls","isolation":"worktree"}}'
+_dg_silent "SAFE: a non-Agent tool call at 1 GB free → silent (the guard reads only Agent)"
+_dg_call 1 '{"session_id":"dgsmoke1-0000","tool_input":{"description":"smoke helper","isolation":"worktree","prompt":"read the file"}}'
+assert_contains "FIRE: a payload that carries no tool_name at 1 GB free → still deny (the Agent matcher chose it; only a name that is not Agent is skipped)" "$_dg_o" '"permissionDecision": "deny"'
+_dg_o=$(printf 'garbage' | CLAUDE_HOOK_SMOKE=1 CLAUDE_PROJECT_DIR="$_dg_proj" FF_AGENT_DISKGUARD_FAKE_FREE_GB=1 python3 .claude/hooks/agent-dispatch-disk-guard.py 2>/dev/null); _dg_rc=$?
+_dg_silent "SAFE: malformed hook input at 1 GB free → silent, exit 0 (never 2)"
+# A bug that raises inside main() must not refuse the launch, and it must leave a row: silence there reads
+# exactly like "never fired" while the floor is off. No input makes the real file raise, so this arm runs a
+# COPY of it (in the throwaway project folder) with a raise planted as the first line of main().
+_dg_bug="$_dg_proj/guard-with-a-planted-raise.py"
+python3 -c 'import sys; s = open(sys.argv[1]).read(); open(sys.argv[2], "w").write(s.replace("def main():\n", "def main():\n    raise TypeError(\"planted\")\n", 1))' .claude/hooks/agent-dispatch-disk-guard.py "$_dg_bug"
+_dg_o=$(printf '%s' "$_dg_iso" | CLAUDE_HOOK_SMOKE=1 CLAUDE_PROJECT_DIR="$_dg_proj" FF_AGENT_DISKGUARD_FAKE_FREE_GB=1 python3 "$_dg_bug" 2>/dev/null); _dg_rc=$?
+assert_eq "bug fixture: the copy of the guard carries the planted raise" "1" "$(grep -c -F 'raise TypeError("planted")' "$_dg_bug" 2>/dev/null)"
+_dg_silent "SAFE: a bug raising inside main() at 1 GB free → silent (a broken guard never refuses a launch)"
+assert_contains "FIRE: ...and it is logged as allow-error with the error, so a guard that raises on every call does not read as one that never fired" "$(tail -1 "$_dg_fires" 2>/dev/null)" '"decision": "allow-error", "synthetic": true, "error": "TypeError: planted"'
+# An injected reading routes to the smoke log by itself, so an arm added later without CLAUDE_HOOK_SMOKE
+# cannot write fixtures into the production fires log (the memory guard's smoke-routing backstop, same reason).
+printf '%s' "$_dg_iso" | CLAUDE_PROJECT_DIR="$_dg_proj" FF_AGENT_DISKGUARD_FAKE_FREE_GB=2 python3 .claude/hooks/agent-dispatch-disk-guard.py >/dev/null 2>&1
+assert_contains "FIRE: an injected reading is stamped synthetic and stays out of the production log with no smoke flag set" "$(tail -1 "$_dg_fires" 2>/dev/null)|production log: $([ -e "$_dg_proj/.claude/logs/disk-guard-dispatch-fires.jsonl" ] && echo written || echo absent)" '"synthetic": true, "free_gb": 2.0, "decision": "deny", "order": ""}|production log: absent'
+# WIRING (disk → settings). Unwired, every arm above still passes (each runs the guard by path) and no dispatch is ever refused.
+assert_eq "WIRING: settings.json runs the disk guard on PreToolUse/Agent, exactly once, ending in || exit 1 (python3 exits 2 on a missing script, which would block every launch)" 'python3 "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/.claude/hooks/agent-dispatch-disk-guard.py" || exit 1' "$(jq -r '[.hooks.PreToolUse[]? | select(.matcher == "Agent") | .hooks[]? | select(.type == "command") | .command | select(test("hooks/agent-dispatch-disk-guard\\.py"))] | join(" ### ")' .claude/settings.json 2>/dev/null)"
+[ -n "$_dg_proj" ] && rm -rf "$_dg_proj"
+unset _dg_proj _dg_fires _dg_iso _dg_plain _dg_remote _dg_ord _dg_bare _dg_mention _dg_o _dg_rc _dg_n _dg_bug
+unset -f _dg_run _dg_call _dg_silent _dg_rows
+fi
+
+echo ""
 echo "=== scripts/claude-main.sh launcher + session-start.sh resident-doctrine staleness line (2026-10-07) ==="
-_cm_t=$(cd "$(mktemp -d)" && pwd -P)
+_cm_t=$(_fx_root)
 printf '#!/usr/bin/env bash\necho "ARGS: $*"; echo "SKIP=${SKIP_ORCHESTRATOR_INJECT:-unset} COMMIT=${CLAUDE_RESIDENT_DOCTRINE_COMMIT:-unset}"\n' > "$_cm_t/fakeclaude"; chmod +x "$_cm_t/fakeclaude"
 # HEAD is read right around the launch, never at the assert below: on the shared tree other sessions commit while
 # this suite runs, and a HEAD read later than the launch failed this arm in a full run (2026-10-23, 2412/1).
@@ -11596,7 +12263,7 @@ assert_contains "FIRE: session-start.sh compact + a label that is not a commit �
 # A RESUME compares against the commit RECORDED for that conversation at its last startup, clear or compaction, never
 # this launch's: Claude Code 2.1.316 re-sends the recorded system prompt after a --resume until the next compaction
 # (--system-prompt-snapshot, measured 2026-11-02 with two canary files).
-_cm_rt=$(cd "$(mktemp -d)" && pwd -P)
+_cm_rt=$(_fx_root)
 printf '{"session_id":"zzzz8888-0000","source":"startup"}' | CLAUDE_RESIDENT_DOCTRINE_COMMIT="$_cm_old" FF_STATE_DIR="$_cm_rt" bash .claude/hooks/session-start.sh >/dev/null 2>&1
 _cm_r1=$(printf '{"session_id":"zzzz8888-0000","source":"resume"}' | CLAUDE_RESIDENT_DOCTRINE_COMMIT="$(git rev-parse HEAD)" FF_STATE_DIR="$_cm_rt" bash .claude/hooks/session-start.sh 2>/dev/null)
 assert_contains "FIRE: session-start.sh resume of a conversation recorded at an older commit, relaunched at HEAD → names the files" "$_cm_r1" "DOCTRINE CHANGED SINCE LAUNCH"
@@ -11663,7 +12330,7 @@ if [ -n "$_cm_r" ]; then
 fi
 # Hardening arms. The launcher arms run in a FIXTURE repo, never this one: the tamper
 # arm writes garbage into a state file, and this suite's .claude/state is the LIVE one under pre-push's clean copy.
-_cm_fx=$(cd "$(mktemp -d)" && pwd -P)
+_cm_fx=$(_fx_root)
 git -C "$_cm_fx" init -q && mkdir -p "$_cm_fx/scripts" "$_cm_fx/.claude/orchestrator" "$_cm_t/bin"
 cp scripts/claude-main.sh "$_cm_fx/scripts/"
 git show HEAD:.claude/orchestrator/conventions.md > "$_cm_fx/.claude/orchestrator/conventions.md"
@@ -12132,6 +12799,45 @@ else
 fi
 rm -rf "$_ppl_tmp"
 
+# ── next-env.d.ts is COPIED into the clean copy, never linked (found in review). Next rewrites the
+# file on every build, and through a link the copy's .next-gate build rewrote the MAIN tree's file to import
+# ./.next-gate/types. The LIVE lines (from the untracked-file loop to the line before the .claude/{state,...} loop)
+# are lifted from .githooks/pre-push and run against a
+# throwaway main + copy. Arms: the copy's next-env.d.ts is a regular file with main's bytes; a write to it leaves
+# main's file unchanged; the loop still LINKS a root .env* file (control: the block that ran is the linking block).
+_ne_t="$(_fx_root)"
+_ne_s="$(grep -n -F 'for _pp_f in "$REPO_ROOT"/.env*' "$REPO_ROOT/.githooks/pre-push" | head -1 | cut -d: -f1)"
+_ne_e="$(grep -n -F 'for _pp_d in state settings.local.json; do' "$REPO_ROOT/.githooks/pre-push" | head -1 | cut -d: -f1)"
+if [ -z "$_ne_s" ] || [ -z "$_ne_e" ] || [ "$_ne_e" -le "$_ne_s" ]; then
+  fail "next-env copy: could not find the block in .githooks/pre-push (start=${_ne_s:-none} end=${_ne_e:-none})"
+else
+  sed -n "${_ne_s},$((_ne_e - 1))p" "$REPO_ROOT/.githooks/pre-push" > "$_ne_t/block.sh"
+  mkdir -p "$_ne_t/main" "$_ne_t/snap/tree"
+  printf '/// <reference types="next" />\nimport "./.next/types/routes.d.ts";\n' > "$_ne_t/main/next-env.d.ts"
+  printf 'X=1\n' > "$_ne_t/main/.env.smoke"
+  # A link already at the target (an earlier step, an older layout) must be REPLACED, never written through.
+  ln -s "$_ne_t/main/next-env.d.ts" "$_ne_t/snap/tree/next-env.d.ts"
+  _ne_o="$( ( set -euo pipefail; REPO_ROOT="$_ne_t/main"; _pp_snap="$_ne_t/snap"; source "$_ne_t/block.sh" ) 2>&1; echo "BLOCK-RC=$?")"
+  assert_contains "next-env copy: the lifted block runs clean" "$_ne_o" "BLOCK-RC=0"
+  if [ -f "$_ne_t/snap/tree/next-env.d.ts" ] && [ ! -L "$_ne_t/snap/tree/next-env.d.ts" ]; then
+    pass "next-env copy: the copy's next-env.d.ts is a regular file, not a link"
+  else
+    fail "next-env copy: the copy's next-env.d.ts is a link or missing ($(ls -l "$_ne_t/snap/tree/next-env.d.ts" 2>&1))"
+  fi
+  assert_eq "next-env copy: the copy carries main's bytes" "$(cat "$_ne_t/main/next-env.d.ts")" "$(cat "$_ne_t/snap/tree/next-env.d.ts" 2>/dev/null)"
+  printf 'import "./.next-gate/types/routes.d.ts";\n' > "$_ne_t/snap/tree/next-env.d.ts" 2>/dev/null || true
+  assert_contains "next-env copy: a build's rewrite of the copy leaves main's file alone" "$(cat "$_ne_t/main/next-env.d.ts")" './.next/types/routes.d.ts'
+  if [ -L "$_ne_t/snap/tree/.env.smoke" ]; then
+    pass "next-env copy: control, the same loop still links a root .env* file"
+  else
+    fail "next-env copy: control, the root .env* file was not linked, so the lifted block is not the linking loop"
+  fi
+  # Outside the lifted span: no live line anywhere in the hook may link the file or list it in a link loop.
+  _ne_ln="$(grep -n 'next-env' "$REPO_ROOT/.githooks/pre-push" | grep -v -E '^[0-9]+:[[:space:]]*#' | grep -wE 'ln|for _pp_f in' || true)"
+  assert_empty "next-env copy: no live line of the hook links next-env.d.ts" "$_ne_ln"
+fi
+rm -rf "$_ne_t"
+
 # === The push gate, its selector and the promote precheck =======================================
 # Every arm here EXTRACTS the live block from .githooks/pre-push by its marker comments (the cert-freshness
 # and push-range shape above: it tracks the shipped source, never a copy), or runs the working-tree hook /
@@ -12258,6 +12964,18 @@ else
   assert_not_contains "L3 liveness: …and does not continue past the block" "$_pgate_l3_out" "SMOKE-RC=0"
   _pgate_l3_out="$(_pgate_l3_run .claude/hooks/some-general-hook.sh)"
   assert_contains "L3 liveness: a general hook + a failed self-test still warns and continues (control)" "$_pgate_l3_out" "SMOKE-RC=0"
+  # The dev-push skip through this REAL block: the "dev L3 skip" arms lift only the flag, so
+  # they pass with the main if's `_l3_dev_skip != 1` clause deleted; these pin that clause and the real scanner parse.
+  _pgate_l3_dev() { printf '%s\n' "$1" > "$_pgate_tmp/l3-changed.txt"; shift; ( cd "$_pgate_tmp/l3" && env -u PREPUSH_PROMOTE -u PUSH_TO_DEV "$@" /bin/bash "$_pgate_tmp/l3.sh" "$_pgate_tmp/l3-changed.txt" 2>&1 ); }
+  _pgate_l3_out="$(_pgate_l3_dev .claude/hooks/some-general-hook.sh PUSH_TO_DEV=1)"
+  assert_contains "L3 liveness dev skip: a dev push changing a general hook announces the skip" "$_pgate_l3_out" "Layer 3 (hook liveness) SKIPPED"
+  assert_not_contains "L3 liveness dev skip: ...never invokes the matrix" "$_pgate_l3_out" "matrix stub"
+  assert_contains "L3 liveness dev skip: ...and continues" "$_pgate_l3_out" "SMOKE-RC=0"
+  _pgate_l3_out="$(_pgate_l3_dev .claude/hooks/some-general-hook.sh PUSH_TO_DEV=1 PREPUSH_PROMOTE=1)"
+  assert_contains "L3 liveness dev skip: a promote's dev push (PREPUSH_PROMOTE=1) invokes the matrix" "$_pgate_l3_out" "matrix stub: --self-test-gate"
+  _pgate_l3_out="$(_pgate_l3_dev .claude/hooks/validate-no-secrets.sh PUSH_TO_DEV=1)"
+  assert_contains "L3 liveness dev skip: a dev push changing a secret scanner still runs it and REFUSES" "$_pgate_l3_out" "SECRET SCANNER is in this push"
+  unset -f _pgate_l3_dev
   # >5 hooks: each changed hook is judged on its SAVED result
   # (scripts/lib/hook-liveness-record.sh), which counts only while the hook, the suite, the matrix and
   # .claude/hooks/lib match the gated commit. The fixture becomes a git repo carrying those files and the REAL
@@ -12511,6 +13229,31 @@ else
   _ppdev_o="$(_ppdev_run 'refs/heads/dev a refs/heads/dev b\n(delete) 0000000000000000000000000000000000000000 refs/heads/feat/x b\n' 'src/app/page.tsx')"
   assert_contains "dev e2e skip: dev plus a deletion of feat/x does not set it (the deletion line targets feat/x)" "$_ppdev_o" "DEV_NO_E2E=0"
 fi
+# --- DEV SKIPS LAYER 3 ---
+# An ordinary all-dev push skips the hook-liveness check; a promote's dev push (PREPUSH_PROMOTE=1), a push that
+# changes a secret scanner, a non-dev push and a push changing no hook do not. Same lift-and-drive shape as above.
+_ppl3_blk="$(awk '/^_l3_dev_skip=0$/ {on=1} on {print} on && /^fi$/ {exit}' "$_ppdev_hook")"
+if [[ -z "$_ppdev_det" || -z "$_ppl3_blk" ]]; then
+  fail "dev L3 skip: the PUSH_TO_DEV detection or the Layer 3 dev-skip block is not in .githooks/pre-push — the arms cannot run"
+else
+  { echo '#!/usr/bin/env bash'; echo 'set -euo pipefail'; echo 'STDIN_CONTENT="$(cat)"'; printf '%s\n' "$_ppdev_det"; echo '_l3_scanner_changed="${SCN:-0}"'; echo 'CHANGED_HOOK_N="${HN:-0}"'; printf '%s\n' "$_ppl3_blk"; echo 'echo "L3_DEV_SKIP=$_l3_dev_skip"'; } > "$_pgate_tmp/l3devskip.sh"
+  _ppl3_run() {  # $1 stdin ref lines, rest: env assignments
+    local in="$1"; shift
+    printf '%b' "$in" | env -u PREPUSH_PROMOTE "$@" /bin/bash "$_pgate_tmp/l3devskip.sh" 2>&1
+  }
+  _ppl3_o="$(_ppl3_run 'refs/heads/dev a refs/heads/dev b\n' HN=2)"
+  assert_contains "dev L3 skip: an ordinary dev push changing 2 hooks skips Layer 3" "$_ppl3_o" "L3_DEV_SKIP=1"
+  _ppl3_o="$(_ppl3_run 'refs/heads/dev a refs/heads/dev b\n' HN=2 PREPUSH_PROMOTE=1)"
+  assert_contains "dev L3 skip: a promote's dev push (PREPUSH_PROMOTE=1) keeps Layer 3" "$_ppl3_o" "L3_DEV_SKIP=0"
+  _ppl3_o="$(_ppl3_run 'refs/heads/dev a refs/heads/dev b\n' HN=2 SCN=1)"
+  assert_contains "dev L3 skip: a dev push changing a secret scanner keeps Layer 3 (block-mode)" "$_ppl3_o" "L3_DEV_SKIP=0"
+  _ppl3_o="$(_ppl3_run 'refs/heads/feat/x a refs/heads/feat/x b\n' HN=2)"
+  assert_contains "dev L3 skip: a feat/ push keeps Layer 3" "$_ppl3_o" "L3_DEV_SKIP=0"
+  _ppl3_o="$(_ppl3_run 'refs/heads/dev a refs/heads/main b\n' HN=2)"
+  assert_contains "dev L3 skip: the promote-precheck shape (dev to main) keeps Layer 3" "$_ppl3_o" "L3_DEV_SKIP=0"
+  _ppl3_o="$(_ppl3_run 'refs/heads/dev a refs/heads/dev b\n' HN=0)"
+  assert_contains "dev L3 skip: a dev push changing no hook sets no skip" "$_ppl3_o" "L3_DEV_SKIP=0"
+fi
 # The arms above lift the detection and the flag block out of the hook, so they cannot see WHERE the dev branch
 # sits or what runs before it. These drive the working-tree hook itself in a --shared
 # clone (its own .git, so the push lock never reaches the real repo), on a commit touching one e2e-relevant
@@ -12655,10 +13398,16 @@ if git clone --shared --quiet "$REPO_ROOT" "$_pgate_cl" 2>/dev/null; then
   _pgate_cl_old="$(git -C "$_pgate_cl" rev-parse HEAD~1)"
   _pgate_cl_older="$(git -C "$_pgate_cl" rev-parse HEAD~2)"
   printf '#!/usr/bin/env bash\necho "PDSTUB PREPUSH_LIGHT=${PREPUSH_LIGHT:-unset} BASE=${PREDEPLOY_LINT_BASE:-unset}"\nexit 0\n' > "$_pgate_cl/scripts/pre-deploy-check.sh"
+  # The main arm also runs the soft-focus ladder gate, a STATE check that imports the clone's live
+  # product settings and refuses while they are a draft; in this clone (no node_modules) it cannot even load
+  # (MODULE_NOT_FOUND, rc 1) whatever the config says. Stubbed like pre-deploy; the arm below drives the hook's
+  # handling of a refusing gate.
+  printf 'console.log("coherent: FLGSTUB")\n' > "$_pgate_cl/scripts/focus-ladder-promote-gate.mts"
   _pgate_cl_push() { printf '%s\n' "$@" | ( cd "$_pgate_cl" && env -i PATH="$PATH" HOME="$HOME" HOOK_SMOKE_EXEC=1 SKIP_PREPUSH_LOCK=1 SKIP_PREPUSH_SNAPSHOT=1 PREPUSH_LIGHT=1 bash .githooks/pre-push origin zz-hook-smoke 2>&1 ); }
   _pgate_cl_out="$(_pgate_cl_push "refs/heads/zz $_pgate_cl_new refs/heads/main $_pgate_cl_old")"; _pgate_cl_rc=$?
   assert_contains "main gate: an exported PREPUSH_LIGHT=1 does not reach pre-deploy-check (pinned to 0), and the lint base is main's remote tip" "$_pgate_cl_out" "PDSTUB PREPUSH_LIGHT=0 BASE=$_pgate_cl_old"
   assert_eq "main gate: the clone's main push exits 0 with a passing pre-deploy stub" "0" "$_pgate_cl_rc"
+  assert_contains "main gate: the soft-focus ladder gate runs on a main push and its verdict line is printed" "$_pgate_cl_out" "soft-focus ladder: coherent: FLGSTUB"
   assert_contains "dirty warning: an uncommitted tracked edit under scripts/ is announced (a warning, not a refusal)" "$_pgate_cl_out" "have uncommitted edits"
   _pgate_cl_out="$(_pgate_cl_push "refs/heads/dev $_pgate_cl_new refs/heads/dev $_pgate_cl_older" "refs/heads/zz $_pgate_cl_new refs/heads/main $_pgate_cl_old")"
   assert_contains "multi-ref push: the base comes from the refs/heads/main line, not the first line" "$_pgate_cl_out" "PDSTUB PREPUSH_LIGHT=0 BASE=$_pgate_cl_old"
@@ -12668,6 +13417,11 @@ if git clone --shared --quiet "$REPO_ROOT" "$_pgate_cl" 2>/dev/null; then
   assert_not_contains "HEAD check: no gate ran on the wrong commit" "$_pgate_cl_out" "PDSTUB"
   _pgate_cl_out="$(_pgate_cl_push "(delete) 0000000000000000000000000000000000000000 refs/heads/gone $_pgate_cl_old" "refs/heads/zz $_pgate_cl_new refs/heads/main $_pgate_cl_old")"
   assert_not_contains "HEAD check: a ref-deletion line (all-zero sha) is not refused (control)" "$_pgate_cl_out" "but HEAD is"
+  # Any non-zero ladder-gate code aborts the main push with rc 1 and names the gate (3 = an instrument failure).
+  printf 'console.log("REFUSED: FLGSTUB"); process.exit(3)\n' > "$_pgate_cl/scripts/focus-ladder-promote-gate.mts"
+  _pgate_cl_out="$(_pgate_cl_push "refs/heads/zz $_pgate_cl_new refs/heads/main $_pgate_cl_old")"; _pgate_cl_rc=$?
+  assert_eq "ladder gate: a refusing gate aborts the main push (rc 1)" "1" "$_pgate_cl_rc"
+  assert_contains "ladder gate: the abort names the gate and its code" "$_pgate_cl_out" "soft-focus ladder gate (rc=3)"
   # promote-precheck refuses rc 0 while a SKIP_* the gate reads is set. Hook and migration gate are
   # stubs, so a mutant that stops refusing costs one echo, not a full gate run.
   # The stub keeps the REAL hook's SKIP_* vocabulary as comment lines: the precheck derives the set it
@@ -12675,6 +13429,10 @@ if git clone --shared --quiet "$REPO_ROOT" "$_pgate_cl" 2>/dev/null; then
   { printf '#!/usr/bin/env bash\ncat >/dev/null; echo HOOK-RAN\nexit 0\n'
     grep -oE 'SKIP_[A-Z0-9_]+' "$REPO_ROOT/.githooks/pre-push" | sort -u | sed 's/^/# reads /'; } > "$_pgate_cl/.githooks/pre-push"
   printf 'console.log("MIGRATION-GATE-RAN")\n' > "$_pgate_cl/scripts/promote-migration-gate.mjs"
+  # The review-coverage gate reads the clone's tracker and review ledger (live repo state: one open pre-commit
+  # HUB-HOLD row refuses it, rc 4) and, under one of its flags, runs a provisioner's dry run. These arms test the
+  # SKIP_* refusal and the control run, not that gate (a unit test pins its call), so it is a stub too.
+  printf 'console.log("COVERAGE-RAN")\n' > "$_pgate_cl/scripts/promote-review-coverage.mjs"
   # The precheck refuses a detached HEAD and a source named main, then fetches `origin main`. CI runs this
   # suite detached (pull_request) or on main (push to main), and its checkout has no local main, so the
   # clone gets a source branch of its own and is its own origin, with main one commit behind.
@@ -12691,11 +13449,13 @@ if git clone --shared --quiet "$REPO_ROOT" "$_pgate_cl" 2>/dev/null; then
   assert_eq "promote precheck: SKIP_E2E_HOOK=1 set → refused before the gate (rc 2)" "2" "$_pgate_pc_rc"
   assert_contains "promote precheck: the refusal names the escape" "$_pgate_pc_out" "escapes are set and the gate reads them: SKIP_E2E_HOOK"
   assert_not_contains "promote precheck: …and the hook never ran" "$_pgate_pc_out" "HOOK-RAN"
+  assert_not_contains "promote precheck: …nor the review-coverage gate" "$_pgate_pc_out" "COVERAGE-RAN"
   _pgate_pc_out="$(_pgate_pc_run SKIP_E2E_HOOK=0)"
   assert_contains "promote precheck: SKIP_E2E_HOOK=0 is not an escape, the gate runs (control)" "$_pgate_pc_out" "HOOK-RAN"
   _pgate_pc_out="$(_pgate_pc_run)"; _pgate_pc_rc=$?
   assert_contains "promote precheck: no escape set → the gate and the migration gate run (control)" "$_pgate_pc_out" "MIGRATION-GATE-RAN"
   assert_eq "promote precheck: no escape set → rc 0 with passing stubs" "0" "$_pgate_pc_rc"
+  assert_contains "promote precheck: no escape set → the review-coverage gate is called (its stub ran)" "$_pgate_pc_out" "COVERAGE-RAN"
   # The hook's push-lock refusal (rc 75) gated nothing, so it is not a verdict: the precheck stops
  # with 75 and skips the migration gate's database read.
   { printf '#!/usr/bin/env bash\ncat >/dev/null; echo HOOK-REFUSED-BY-LOCK\nexit 75\n'
@@ -12906,7 +13666,7 @@ else:
     print("records=1 base=%s head=%s baseRef=%s headRef=%s" % (sha(d.get("base"), want_base), sha(d.get("head"), want_head), d.get("baseRef"), d.get("headRef")))
 PYBDPSHA
 }
-bdp_fx="$(cd "$(mktemp -d)" && pwd -P)"
+bdp_fx="$(_fx_root)"
 bdp_real="$(cd "$REPO_ROOT" && pwd -P)"
 bdp_own=0
 bdp_got="fixture refused (not a fresh empty dir outside REPO_ROOT)"
@@ -13131,6 +13891,51 @@ oi_dark="$(CLAUDE_PROJECT_DIR="$oi_fx" bash .claude/hooks/orchestrator-inject.sh
 assert_contains "orchestrator-inject: an UNREADABLE source is NAMED in a DARK banner on part 1" "$oi_dark" "DARK: could not read .claude/orchestrator/session-doctrine.md"
 assert_contains "orchestrator-inject: ...and the readable sources still deliver (part marker present)" "$oi_dark" "ORCHESTRATOR-DOCTRINE part 1/"
 chmod 644 "$oi_fx/.claude/orchestrator/session-doctrine.md"; rm -rf "$oi_fx"
+
+# ── migration-rules-first-write (PreToolUse Write|Edit|Bash, bare — 2026-12-05) ─────────────────────────────────────
+echo "=== migration-rules-first-write.sh (PreToolUse Write|Edit|Bash, first migration write per session + agent — 2026-12-05) ==="
+if smoke_section .claude/hooks/migration-rules-first-write.sh "migration-rules-first-write.sh"; then
+# migrations.md is paths-scoped since 2026-12-05, so the hook denies the first Write of a
+# supabase/migrations/*.sql per session + agent once and names the rules file; every later write and every
+# other path is silent; malformed stdin fails open. The state dir is a fixture (MIGRATION_RULES_STATE_DIR).
+# Full arms: a unit test file.
+_mr() { # $1=file_path  $2=extra top-level JSON fields (leading comma) -- STDOUT ONLY
+  printf '{"session_id":"smoke-mr-0001","tool_name":"Write","hook_event_name":"PreToolUse"%s,"tool_input":{"file_path":"%s","content":"x"}}' "${2:-}" "$1" | MIGRATION_RULES_STATE_DIR="$mr_fx" bash .claude/hooks/migration-rules-first-write.sh 2>/dev/null
+}
+mr_fx="$(mktemp -d)"
+mr_deny="$(_mr /repo/supabase/migrations/0999_smoke.sql)"
+assert_one_json_doc "migration-rules-first-write: the first migration write gets exactly ONE JSON doc naming the rules file" "$mr_deny" ".claude/rules/migrations.md"
+assert_contains "migration-rules-first-write: ...and it is a DENY" "$mr_deny" '"permissionDecision": "deny"'
+assert_empty "migration-rules-first-write: the same write again is silent (the marker)" "$(_mr /repo/supabase/migrations/0999_smoke.sql)"
+assert_contains "migration-rules-first-write: a different agent id is denied again" "$(_mr /repo/supabase/migrations/0999_smoke.sql ',"agent_id":"smoke-agent"')" '"permissionDecision": "deny"'
+assert_empty "migration-rules-first-write: a non-migration path is silent" "$(_mr /repo/src/lib/x.ts)"
+assert_empty "migration-rules-first-write: malformed stdin fails open" "$(printf 'not json supabase/migrations/' | MIGRATION_RULES_STATE_DIR="$mr_fx" bash .claude/hooks/migration-rules-first-write.sh 2>/dev/null)"
+rm -rf "$mr_fx"
+# session-start.sh resets: this session's markers go on source=compact and source=clear, never on resume, another
+# session's stay, and any marker older than 48h ages out. The oracle is the marker set in a scratch dir.
+rm -rf "$mr_fx"; mr_fx="$(mktemp -d)"
+_mr_ss() { # $1=session id  $2=source
+  printf '{"session_id":"%s","source":"%s"}' "$1" "$2" | MIGRATION_RULES_STATE_DIR="$mr_fx" COMMIT_DOCTRINE_STATE_DIR="$mr_fx" COMPACT_STATE_DIR="$mr_fx" bash .claude/hooks/session-start.sh >/dev/null 2>&1
+}
+_mr_mark() { # $1=session id  $2=extra JSON fields
+  printf '{"session_id":"%s","tool_name":"Write","tool_input":{"file_path":"/repo/supabase/migrations/0999_smoke.sql"}%s}' "$1" "${2:-}" | MIGRATION_RULES_STATE_DIR="$mr_fx" bash .claude/hooks/migration-rules-first-write.sh >/dev/null 2>&1
+}
+_mr_mark "MRSMOKE-aaaa-1111"; _mr_mark "MRSMOKE-aaaa-1111" ',"agent_id":"smoke-agent"'; _mr_mark "MRSMOKE-bbbb-2222"
+assert_eq "migration-rules-first-write: fixture holds 3 markers (session A main + agent, session B)" "3" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-')"
+_mr_ss "MRSMOKE-aaaa-1111" resume
+assert_eq "migration-rules-first-write: session-start.sh on source=resume KEEPS the markers" "3" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-')"
+_mr_ss "MRSMOKE-aaaa-1111" compact
+assert_eq "migration-rules-first-write: session-start.sh on source=compact REMOVES this session's markers" "0" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-MRSMOKE-aaaa-1111-')"
+assert_eq "migration-rules-first-write: ...and LEAVES another session's marker" "1" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-MRSMOKE-bbbb-2222-main')"
+assert_contains "migration-rules-first-write: after the compact reset the hook refuses this session once more" "$(printf '{"session_id":"MRSMOKE-aaaa-1111","tool_name":"Write","tool_input":{"file_path":"/repo/supabase/migrations/0999_smoke.sql"}}' | MIGRATION_RULES_STATE_DIR="$mr_fx" bash .claude/hooks/migration-rules-first-write.sh 2>/dev/null)" '"permissionDecision": "deny"'
+assert_eq "migration-rules-first-write: ...and wrote its marker again (so the clear arm below has something to remove)" "1" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-MRSMOKE-aaaa-1111-main')"
+_mr_ss "MRSMOKE-aaaa-1111" clear
+assert_eq "migration-rules-first-write: session-start.sh on source=clear REMOVES them too" "0" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-MRSMOKE-aaaa-1111-')"
+touch -t 202001010000 "$mr_fx/migration-rules-delivered-MRSMOKE-bbbb-2222-main"
+_mr_ss "MRSMOKE-cccc-3333" startup
+assert_eq "migration-rules-first-write: a marker older than 48h ages out at any SessionStart" "0" "$(ls "$mr_fx" | grep -c -F 'migration-rules-delivered-MRSMOKE-bbbb-2222-')"
+rm -rf "$mr_fx"
+fi
 
 # ── commit-doctrine-inject (PreToolUse Bash, EVENT-scoped commit doctrine — 2026-09-09) ─────────────────
 echo "=== commit-doctrine-inject (PreToolUse Bash, event-scoped commit doctrine — 2026-09-09) ==="
@@ -13678,7 +14483,7 @@ echo ""
 # path `hooks/todo-meta-schema-warn.sh` this file never mentions. Behavioural coverage lives in
 # a unit test file (16 arms, 13 of 14 mutants RED); this is the FIRE/SAFE pair.
 echo "=== todo-meta-schema-warn (warn-mode — unreadable todo.txt meta block at commit time) ==="
-tms_tmp=$(cd "$(mktemp -d)" && pwd -P)
+tms_tmp=$(_fx_root)
 git -C "$tms_tmp" init -q
 git -C "$tms_tmp" config user.email "smoke@""test.local"; git -C "$tms_tmp" config user.name smoke
 mkdir -p "$tms_tmp/.claude/hooks/lib" "$tms_tmp/scripts"
@@ -13711,7 +14516,7 @@ unset _alg_out _alg_rc
 # the door closed is refused, the same commit with the door open lands, a deleted CLAUDE.md with the door closed is
 # refused. The door is the marker seam, which the gate honours only outside its own repo.
 # MUTATION: delete .githooks/prepare-commit-msg -> R2 and R4 commit and these arms red.
-_alh_hooks="$(pwd -P)/.githooks"; _alh_d="$(cd "$(mktemp -d)" && pwd -P)"
+_alh_hooks="$(pwd -P)/.githooks"; _alh_d="$(_fx_root)"
 (
   cd "$_alh_d" && git init -q . && git config user.email t@t && git config user.name t
   echo x > plain.txt; echo rules > CLAUDE.md; git add plain.txt CLAUDE.md; git commit -qm init
@@ -13732,7 +14537,7 @@ rm -rf "$_alh_d" "$_alh_d.out"; unset _alh_d _alh_out
 # The commits pre-commit never sees go through .githooks/prepare-commit-msg (2026-10-28):
 # --no-verify, git revert and git cherry-pick of CLAUDE.md with the door closed are refused; the revert lands
 # with the door open. MUTATION: delete .githooks/prepare-commit-msg -> P1, P3 and P4 move HEAD and red.
-_alp_d="$(cd "$(mktemp -d)" && pwd -P)"
+_alp_d="$(_fx_root)"
 (
   cd "$_alp_d" && git init -q . && git config user.email t@t && git config user.name t
   echo x > plain.txt; echo rules > CLAUDE.md; git add plain.txt CLAUDE.md; git commit -qm init
@@ -13759,7 +14564,7 @@ rm -rf "$_alp_d" "$_alp_d.out"; unset _alp_d _alp_out
 # without the change: HEAD alone reads held on a conflict, on a commit dropped as already upstream, and on the
 # merge backend (found in review). git am --no-verify skips pre-applypatch: A5 pins that route as STATED OPEN.
 # MUTATION: delete .githooks/pre-applypatch -> A1 and A3 move HEAD and red; make it refuse everything -> every arm but A0 reds; back to the bare exec -> A1b reds.
-_ala_d="$(cd "$(mktemp -d)" && pwd -P)"
+_ala_d="$(_fx_root)"
 (
   cd "$_ala_d" && git init -q . && git config user.email t@t && git config user.name t
   echo x > plain.txt; echo rules > CLAUDE.md; git add plain.txt CLAUDE.md; git commit -qm init; git branch -M base
@@ -13787,6 +14592,45 @@ assert_contains "pre-applypatch door: git am --no-verify skips pre-applypatch an
 rm -rf "$_ala_d" "$_ala_d.out" "$_ala_d.e" "$_ala_d.p"; unset _ala_d _ala_out
 unset _alh_hooks
 
+echo "=== smoke_section guard (a section whose hook file is not in the checkout is skipped with its reason and counted, never failed; in the source repository it fails instead; 2026-12-15) ==="
+# The guard runs as a COPY cut from this file, over a fixture root: a missing path skips (one line, SKIP=1, the body never
+# runs), a present one runs the body, and in a root carrying the source's scripts/release list a missing path FAILS
+# instead. The tail arms run this file's closing lines with one skip recorded.
+_ssg_r="$(_fx_root)"; mkdir -p "$_ssg_r/.claude/hooks" "$_ssg_r/scripts"; : > "$_ssg_r/.claude/hooks/present.sh"
+sed -n '/^smoke_section() {$/,/^}$/p' "$REPO_ROOT/scripts/smoke-test-hooks.sh" > "$_ssg_r/guard.sh"
+_ssg_run() { /bin/bash -c 'set -u; REPO_ROOT="$1"; SKIP=0; SKIPS=(); fail() { echo "FAILED: $1"; }; . "$1/guard.sh"; if smoke_section "$2" "fx section"; then echo "BODY RAN"; fi; echo "SKIP=$SKIP SKIPS=${SKIPS[*]:-}"' _ "$_ssg_r" "$1" 2>&1; }
+assert_contains "smoke_section guard: the extract is this file's guard (control)" "$(cat "$_ssg_r/guard.sh")" 'SKIPS+=("$2: $1 is not in this checkout")'
+assert_eq "smoke_section guard: a missing file skips the section with one line naming it, and counts it" \
+  "  - skipped fx section: .claude/hooks/missing.sh is not in this checkout
+SKIP=1 SKIPS=fx section: .claude/hooks/missing.sh is not in this checkout" "$(_ssg_run .claude/hooks/missing.sh)"
+assert_eq "smoke_section guard: a present file runs the section and counts nothing" "BODY RAN
+SKIP=0 SKIPS=" "$(_ssg_run .claude/hooks/present.sh)"
+mkdir -p "$_ssg_r/scripts/release"; : > "$_ssg_r/scripts/release/smoke-expected-failures.txt"
+assert_eq "smoke_section guard: in the source repository a missing file FAILS, naming it, and counts no skip" \
+  "FAILED: fx section: .claude/hooks/missing.sh is missing from the source repository, so its section did not run
+SKIP=0 SKIPS=" "$(_ssg_run .claude/hooks/missing.sh)"
+assert_eq "smoke_section guard: ...and a present file still runs the section there" "BODY RAN
+SKIP=0 SKIPS=" "$(_ssg_run .claude/hooks/present.sh)"
+rm -rf "$_ssg_r/scripts/release"
+_ssg_n=$(grep -nxF 'echo "  PASS: $PASS"' "$REPO_ROOT/scripts/smoke-test-hooks.sh" | tail -1 | cut -d: -f1)
+sed -n "${_ssg_n:-999999},\$p" "$REPO_ROOT/scripts/smoke-test-hooks.sh" > "$_ssg_r/tail.sh"
+_ssg_tail() { # $1 = FAIL, $2 = SKIP; one failure and one skip reason are recorded either way
+  { echo 'set -u'; echo "REPO_ROOT='$_ssg_r'"; echo "PASS=1 FAIL=$1 SKIP=$2"
+    echo "FAILS=('fx arm')"; echo "SKIPS=('fx section: x.sh is not in this checkout')"; cat "$_ssg_r/tail.sh"; } > "$_ssg_r/run.sh"
+  /bin/bash "$_ssg_r/run.sh" 2>&1; echo "TAIL-RC=$?"
+}
+_ssg_o="$(_ssg_tail 1 1)"
+assert_contains "smoke_section guard: the tally prints the skipped count and each reason, under FAIL" "$_ssg_o" "  FAIL: 1
+  SKIPPED: 1 section(s)
+    fx section: x.sh is not in this checkout
+
+Failures:
+  - fx arm"
+assert_contains "smoke_section guard: ...and a failure still exits 1" "$_ssg_o" "TAIL-RC=1"
+assert_contains "smoke_section guard: a run with skips and no failure exits 0 (a skip never fails the run)" "$(_ssg_tail 0 1)" "TAIL-RC=0"
+assert_eq "smoke_section guard: a run with no skip prints no SKIPPED line" "0" "$(_ssg_tail 0 0 | grep -cF 'SKIPPED')"
+rm -rf "$_ssg_r"; unset _ssg_r _ssg_n _ssg_o; unset -f _ssg_run _ssg_tail
+
 echo "=== smoke-expected-failures.py (the closing summary's expected/unexpected split, read when scripts/smoke-expected-failures.txt exists; 2026-10-28) ==="
 # This copy ships that list, so a fresh copy's run reads "N expected, 0 unexpected" instead of N bare reds
 # (the source tree carries no list at that path, and its summary is unchanged). This section runs the helper's
@@ -13800,7 +14644,7 @@ echo ""
 echo "=== smoke-test-hooks.sh closing tail (the expected/unexpected split runs only with a list, takes --partial in a filter child, and keeps the exit code; 2026-10-28) ==="
 # The tail is this file's own last lines, run from an extract against a fixture root that holds the helper and a
 # two-line list. The section filter's child passes --partial through _SMOKE_FILTER_CHILD; nothing else reaches it.
-_sft_r="$(cd "$(mktemp -d)" && pwd -P)"; mkdir -p "$_sft_r/scripts"
+_sft_r="$(_fx_root)"; mkdir -p "$_sft_r/scripts"
 cp "$REPO_ROOT/scripts/smoke-expected-failures.py" "$_sft_r/scripts/"
 _sft_n=$(grep -nF 'echo "  PASS: $PASS"' "$REPO_ROOT/scripts/smoke-test-hooks.sh" | tail -1 | cut -d: -f1)
 sed -n "${_sft_n:-999999},\$p" "$REPO_ROOT/scripts/smoke-test-hooks.sh" > "$_sft_r/tail.sh"
@@ -13825,6 +14669,12 @@ rm -rf "$_sft_r"; unset _sft_r _sft_n _sft_nolist _sft_full _sft_part; unset -f 
 
 echo "  PASS: $PASS"
 echo "  FAIL: $FAIL"
+# Printed only when a section was skipped, so a run that skips nothing reads exactly as before; above "Failures:", and
+# its lines never start with "  - " (smoke-mutation-matrix.sh counts those after "Failures:").
+if [[ ${SKIP:-0} -gt 0 ]]; then
+  echo "  SKIPPED: $SKIP section(s)"
+  for _smoke_skip in "${SKIPS[@]}"; do echo "    $_smoke_skip"; done
+fi
 
 if [[ $FAIL -gt 0 ]]; then
   echo ""

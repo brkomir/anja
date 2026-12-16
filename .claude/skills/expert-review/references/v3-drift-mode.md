@@ -19,9 +19,14 @@
 
    ```bash
    # Run after Step 1, BEFORE Step 2 curation
-   V2_DATE=$(grep -A2 "^| <target-id> " .claude/project-memory/project_*.md \
-     | grep -oE '\b20[0-9]{2}-[0-9]{2}-[0-9]{2}\b' | sort | tail -1)
-   git log --since="$V2_DATE" --oneline -- <target-surface-paths>
+   V2_DATE=$(python3 scripts/audit-drift-detector.py --print-cutoff <target-id>)
+   [ -n "$V2_DATE" ] || { echo "no audit date read: stop, do not run the log"; exit 1; }
+   git log --since="${V2_DATE}T00:00:00" --oneline -- <target-surface-paths>
+   # The date is the one Step 1's detector prints as its baseline, never a date grepped from the tracker:
+   # until 2026-11-17 this read `grep -A2 "^| <id> "` and took the newest date in the row AND the 2 rows
+   # below it, dated notes included, so one audit got the next audit's later date instead of its own
+   # and the list dropped 133 of 299 commits. A bare `--since=<date>` also starts at the current time of
+   # day on that date, hence the T00:00:00.
    # <target-surface-paths> = the "**Code paths:**" line Step 1's `--target <id>` prints: CODE_PATHS in
    # scripts/audit-drift-detector.py, one list per COMPLETE audit, every spec checked live by self-test arm 20.
    # (Four hand-written examples stood here until 2026-10-06; two of them named paths that no

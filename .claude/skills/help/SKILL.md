@@ -12,7 +12,7 @@ In a local terminal session this project skill replaces Claude Code's own `/help
 ## Usage
 
 - `/help` — show all topic categories with their commands.
-- `/help <topic>` — show commands for a specific topic. Topics: `session`, `sessions`, `experts`, `audit`, `release`, `planning`, `registers`, `system`.
+- `/help <topic>` — show commands for a specific topic. Topics: `session`, `seat`, `fleet`, `experts`, `audit`, `release`, `planning`, `registers`, `system`.
 - `/help <command>` — show what a specific command does, its subcommands, and when to use it (e.g., `/help expert-review`). **Reads the command's `.claude/skills/<command>/SKILL.md` Usage section LIVE** — never a duplicated table here, so it can't go stale.
 
 **Two layers of discovery — know which you want:**
@@ -32,14 +32,15 @@ In a local terminal session this project skill replaces Claude Code's own `/help
 
 | Topic | What it covers | Primary commands |
 |---|---|---|
-| **session** | Start, check where you are, pause, end | `/orient`, `/summary`, `/eli5`, `/explain`, `/working-plan`, `/pause`, `/pre-compact`, `/post-compact`, `/wrap` |
-| **sessions** | Several sessions on one branch | `/peers`, `/board`, `/mail`, `/review-hub`, `/review-queue` |
-| **experts** | Consult or build with expert agents | `/expert-review` (also `/panel`), `/agent-work`, `/limit-recovery` |
+| **session** | Start, check where you are, end | `/orient`, `/summary`, `/eli5`, `/explain`, `/working-plan`, `/report`, `/circuit-break`, `/whoami`, `/wrap`, `/anja` |
+| **seat** | Hold, park, compact or recover THIS session | `/pause`, `/standby`, `/pre-compact`, `/post-compact`, `/keep-warm`, `/limit-recovery` |
+| **fleet** | The other open sessions, mail and the review hub | `/peers`, `/board`, `/mail`, `/review-hub`, `/review-queue`, `/channel`, `/fleet-inquiry` |
+| **experts** | Consult or build with expert agents; run work later or hand it to a new session | `/expert-review` (also `/panel`), `/agent-work`, `/autorun`, `/spinoff` |
 | **audit** | Checks before calling work done | `/audit-check`, `/sanity-check`, `/test-gap`, `/sniff-test`, `/fix`, `/verify` |
 | **release** | Ship the working branch | `/push`, `/promote` |
-| **planning** | What to do next | `/backlog`, `/ideas`, `/triggers` |
+| **planning** | What to do next | `/backlog`, `/ideas`, `/triggers`, `/todo triage` |
 | **registers** | Status readouts over registers the project keeps | `/features`, `/surfaces`, `/ops`, `/launch`, `/flows` |
-| **system** | The agent system itself | `/meta`, `/me`, `/session-memory`, `/decisions`, `/meta observations`, `/help` |
+| **system** | The agent system itself | `/meta`, `/me`, `/session-memory`, `/decisions`, `/meta observations`, `/scout`, `/help` |
 
 > Tip: when in doubt at session start, type `/orient`; mid-session, `/summary`; at session end, `/wrap`.
 
@@ -54,23 +55,36 @@ In a local terminal session this project skill replaces Claude Code's own `/help
 - **`/eli5`** — Plain-English account of where the work stands, or of one topic, when you have lost the thread. Read-only.
 - **`/explain "<line>"`** — Expand one compressed line the session wrote into what it means and how it is known.
 - **`/working-plan`** — Show and update the session's working plan.
-- **`/pause`** — Let running agents finish, start nothing new, and hold the work until it is resumed.
-- **`/pre-compact`** / **`/post-compact`** — Bank the session's state in its working plan before a compaction; rebuild it afterwards.
+- **`/report <subject>`** — One self-contained local HTML page showing a topic, run or artifact in full.
+- **`/circuit-break`** — Owner-invoked stop when the session is wandering: re-derive, withdraw unsourced claims, answer short.
+- **`/whoami`** — This session's full id, prefix, transcript and lifecycle.
 - **`/wrap`** — End of session: runs `/hanging-work`, the lesson and memory steps, and commits what is left, with parallel-session awareness.
 - **`/hanging-work`** — Read-only check for undone work before the wrap.
+- **`/anja`** — Which command might fit this moment: at most 2 under a "Maybe try" heading, each with the sentence of the conversation it rests on, or a note that none seems to fit. Also shows what needs your attention (a review with no answer, unread mail, a paused session) and what is not set up. Runs nothing it names.
 
-### `sessions`
+### `seat`
+
+- **`/pause`** — Let running agents finish, start nothing new, and hold the work until it is resumed.
+- **`/standby`** · **`/standby resume`** — Park this seat on your order: listener stopped, deaf to all but your next message.
+- **`/pre-compact`** / **`/post-compact`** — Bank the session's state in its working plan before a compaction; rebuild it afterwards.
+- **`/keep-warm on|off|status`** — The 15-minute keep-alive timer for this session's 1-hour prompt cache.
+- **`/limit-recovery`** — Take over the work of helper agents that died at a usage limit.
+
+### `fleet`
 
 - **`/peers`** — This session and the parallel sessions, with what each is working on.
 - **`/board`** — The fleet board: one read-only card per open session, derived on each render.
 - **`/mail`** — Handoffs between parallel sessions.
 - **`/review-hub`** / **`/review-queue`** — Turn one session into the code-review hub for its peers; read what is waiting on it.
+- **`/channel`** — Fleet channels over a dedicated mail root; membership fails closed.
+- **`/fleet-inquiry`** — Owner-invoked cross-session investigation with ONE lead (convergent).
 
 ### `experts`
 
-- **`/expert-review <topic>`** (also `/panel`) — Multi-expert consultation, sized by mode (`--lean`, `--spot`, `--code`, `--final-audit`). Consult only: no code changes.
+- **`/expert-review <topic>`** (also `/panel`) — Multi-expert consultation, sized by mode (`--lean`, `--spot`, `--code`, `--final-audit`); `--debate` has 3-6 experts answer each other over 3 rounds (up to 5) on a fixed either-or fork, and `--brainstorm` takes an open problem: proposals with kill tests, then building on each other's, closing on a ranked list of tests. Consult only: no code changes.
 - **`/agent-work <task>`** — One to five specialists making code changes in parallel; the orchestrator integrates and runs the checks.
-- **`/limit-recovery`** — Take over the work of helper agents that died at a usage limit.
+- **`/autorun <wo> in <N hours>`** — Arm a work-order to run autonomously later in THIS session; dies when the terminal closes.
+- **`/spinoff <topic>`** — Hand substantial out-of-thread work to a session that does not exist yet: brief, todo row, one paste line.
 
 ### `audit`
 
@@ -91,6 +105,7 @@ In a local terminal session this project skill replaces Claude Code's own `/help
 - **`/backlog`** — Show and maintain the ranked queue of features and improvements.
 - **`/ideas`** — Capture, refine and promote product ideas.
 - **`/triggers`** — Deferred tasks whose revisit condition now holds.
+- **`/todo triage [N | <rows>]`** — Triage the open tracker rows in batches of 50; the next batch only on your go.
 
 ### `registers`
 
@@ -103,6 +118,7 @@ In a local terminal session this project skill replaces Claude Code's own `/help
 - **`/session-memory`** — Capture the session's decisions in memory before the wrap.
 - **`/decisions`** — Keep the human-readable decisions log: add, promote or audit an entry; the wrap sweeps it at step 3a.
 - **`/meta observations`** — A narrative read of where the system keeps tripping up and what to fix next (the former `/observations`, merged into `/meta`; the old name is a stub for one release).
+- **`/scout`** — Recon of the external agent-tooling ecosystem; a finding is an unverified candidate until checked at the source.
 - **`.claude/docs/architecture.md`** — 11-lecture system architecture reference. Read this when onboarding or planning major changes to `.claude/`.
 - **`.claude/docs/state.md`** — companion to architecture.md: current health + the numbered known failure modes. Read this when diagnosing a recurring problem or reviewing system fragility.
 
@@ -122,6 +138,8 @@ Composes a panel of 3–15 domain experts plus (optionally) a contrarian whose e
 
 Flags:
 - `--final-audit` — pre-launch verification mode (stricter + adds `/audit-check` post-run).
+- `--debate [--rounds N]` — the experts answer each other: blind positions, rebuttals on a synthesis with names and counts removed, blind finals; 3 rounds, up to 5 (`.claude/skills/expert-review/references/debate-mode.md`).
+- `--brainstorm [--rounds 3]` — for an open problem: blind proposals, each with its cheapest kill test and costs, then build rounds on a merged list with names and counts removed (combine, fix, cheapen the test; no rebuttals); closes on a ranked list of tests, not a verdict (`.claude/skills/expert-review/references/brainstorm-mode.md`).
 
 Output: synthesis grouped by topic (NOT by expert — `.claude/skills/expert-review/SKILL.md` § Group by topic, not by expert), with evidence-class labels (CONVERGED / SINGLE-SOURCE / DISPUTED).
 

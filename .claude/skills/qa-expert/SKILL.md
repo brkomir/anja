@@ -4,13 +4,7 @@ checks: []
 applies_when:
   paths:
     - "tests/**"
-description: >-
-  SaaS QA expert. Use when testing a feature end-to-end, writing a test plan,
-  reviewing code for edge cases, validating a payment flow, testing uploads, verifying AI output
-  quality, checking cross-browser behavior, preparing for launch, or auditing test coverage before
-  marking a feature complete. Distinct from security-expert (vulnerability assessment and threat
-  modeling) and /test-gap (coverage of one file or feature) — this skill owns test strategy and the
-  launch gate.
+description: "SaaS QA expert. Use when testing a feature end-to-end, writing a test plan, reviewing code for edge cases, validating a payment flow or uploads, verifying AI output quality, checking cross-browser behavior, preparing for launch, or auditing test coverage before calling a feature done. Distinct from security-expert (vulnerability assessment and threat modeling) and /test-gap (coverage of one file or feature) — this skill owns test strategy and the launch gate."
 skepticism: high
 ---
 
@@ -162,12 +156,12 @@ The absolute minimum that must work:
 |------|----------|----------|
 | Subscribe to each paid plan | Checkout → webhook → entitlements granted, plan updated in DB | Critical |
 | Upgrade mid-cycle | Proration applied, entitlements updated, immediate access to the higher plan | High |
-| Downgrade | Access continues until period end, then reverts; allowances adjust at the next period | High |
+| Downgrade | The billing setup's change policy holds (for example: the plan switches at once with unused time credited and nothing charged; the balance is not cut at change time, and the next reset applies the lower allowance) | High |
 | Cancel subscription | Access continues until period end, banner shown, re-subscribe works | High |
 | Failed payment (declined card) | Past-due status, warning banner, access kept for the grace period | High |
 | Replay the same webhook event | Idempotency check against a processed-events table — no double grant | Critical |
 | One-off purchase (top-up, pack) | Balance added, expiry set as specified | High |
-| Tampered webhook signature | Verification rejects it, 400 response | Critical |
+| Tampered webhook signature | A constant-time signature check rejects it before the payload is parsed, 400 response | Critical |
 | Free user hits the plan limit | Upgrade dialog shown, not a generic error | Medium |
 | Paid user exhausts the allowance | Clear "out of allowance" message with the next option | Medium |
 
@@ -182,7 +176,7 @@ The absolute minimum that must work:
 | Upload above the size limit | Rejected before upload starts, clear error | High |
 | Upload a 0-byte file | Rejected with a clear error | Medium |
 | Upload a non-image with an image extension | Magic-byte validation rejects it | Critical |
-| Upload an image carrying GPS metadata | GPS stripped from the stored copy | High |
+| Upload an image carrying GPS metadata | The stored copy carries no metadata (a re-encode drops all of it, GPS included); any camera fields kept elsewhere carry no GPS | High |
 | Upload a very high-resolution image | Downscaled to the configured maximum, no memory crash | High |
 | Network drops mid-upload | Graceful failure, no orphaned records | Medium |
 | Rapid double-click on submit | Exactly one job created (idempotency) | High |
@@ -200,7 +194,7 @@ AI output is non-deterministic. You cannot assert exact text. Validate structure
 | Schema | Parses without error against the output schema |
 | Numeric scores | In the declared range, at the declared precision |
 | Enumerated fields | One of the defined values, never an invented one |
-| Lists | Within the declared item count, each item non-empty |
+| Lists | Within the declared item count (empty only where the schema allows it), each item non-empty |
 | Boolean flags | Present and boolean |
 | Formatted values | Match the declared format (for example "Name: value" with a numeric range) |
 | Language | If the user chose a non-English language, prose is in that language (spot-check) |

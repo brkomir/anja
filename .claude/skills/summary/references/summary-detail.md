@@ -271,7 +271,7 @@ count can filter on. Full post-mortem: `references/cases.md` § 1.
 ### 2. The owner-decision queue — the section the owner came for
 
 One line per item blocked on the owner, named by what it changes (§ Output shape, the register paragraph). Each line: **what** · **why it needs them**
-(which of the six owner-only reasons; the owner-column row in `.claude/orchestrator/conventions.md` lists them) · **what happens if they say nothing**.
+(which of the six owner-only reasons; the owner-column row in `.claude/orchestrator/conventions.md` lists them) · **what happens if they say nothing** — the cost of waiting, because nothing on that item moves until they answer; silence is never a yes.
 
 ⛔ **THIS-SEAT ITEMS ONLY — a fleet-wide list is confusing in a session's readout, because the
 owner cannot act on it in that moment, so fleet items get their own `Next — fleet:` field.** §2
@@ -292,25 +292,36 @@ Sort by *cost of waiting*, not by age. An item that fails silently outranks one 
 merely sits. If a decision has been surfaced before and not answered, say how many times
 — without editorializing about it.
 
-⛔ **AN ITEM THE OWNER HAS EXPLICITLY DEFERRED IS NOT A QUEUE ITEM — DROP IT FROM §2 AND FROM
-FREE-FORM CLOSERS FOR THE REST OF THIS SESSION.** Re-listing converts their
-answer into a question they must answer again. **And WRITE THE DEFERRAL ON THE ITEM'S OWN DURABLE
-ROW, IMMEDIATELY** — `⏸ owner-deferred YYYY-MM-DD — "<verbatim>" → resurface next session` on the
-`todo.txt` row or `IDEAS.md` entry. ⛔ **CAPABILITY FACT: `/summary` §2 is the ONLY surface in the repo that enumerates owner-pending
+⛔ **AN ITEM THE OWNER HAS EXPLICITLY DEFERRED IS NOT A QUEUE ITEM UNTIL ITS RESURFACE POINT — KEEP
+IT OUT OF §2 AND FREE-FORM CLOSERS UNTIL THEN.** Re-listing it early converts their answer into a
+question they must answer again. The point follows the word the owner used:
+- **fresh session / next session** (or any deferral naming the session's end; a reading, not his words) → out for the
+  rest of THIS session, `→ resurface next session`;
+- **a bare *later*** → `→ resurface when the current question is settled`: held only until what the
+  session was working on when he said it is settled, then raised ONCE; nothing open when he said
+  it → at the end of the current piece of work; the session ends first → next session;
+- **a named time** (*tomorrow*, *after the launch*) → held until then, across sessions, `→ resurface <that time>`;
+- **any other wording that names no session and no time** (*I'll get to it*, *I'll handle it*) → as a bare
+  *later* (a reading of the bare-*later* rule, not his words: an unscoped deferral is never stretched to
+  the whole session).
+
+**And WRITE THE DEFERRAL ON THE ITEM'S OWN DURABLE ROW, IMMEDIATELY** —
+`⏸ owner-deferred YYYY-MM-DD — "<verbatim>" → resurface <point>` on the `todo.txt` row or `IDEAS.md` entry. ⛔ **CAPABILITY FACT: `/summary` §2 is the ONLY surface in the repo that enumerates owner-pending
 items** — `/orient`, `/wrap` and `/hanging-work` carry no owner-decision step (verified by grep), and
 the fleet board (`/board` and `scripts/fleet-board.py`) only COUNTS rows carrying the
 `owner-pending:` token or an alias (it names no item), so an unwritten deferral is raised by NOTHING,
 ever. The written marker is the carrier. Recurrence story + the verification: `references/cases.md` § 2.
 
 ⛔ **AND THE SUPPRESSION IS SCOPED TO WHAT THE DEFERRAL NAMED — uncertainty REPORTS.**
-Suppression covers only the items the deferral NAMES, in the session where it was said. If you
+Suppression covers only the items the deferral NAMES, in the session where it was said — past that
+session, only while the row's written `→ resurface <named time>` has not come. If you
 cannot name the utterance and the items it covered, the item is NOT deferred — report it.
 Without this the predicate is a recall question with no durable input and no default, which
 post-compaction is the normal state: a careful reader concludes almost nothing qualifies, a
 careless one pattern-matches "later" and suppresses the wrong item. The default has to point at
 REPORTING, the safe direction — and the marker above is what makes the question answerable from
 disk instead of memory (the entry this sits under ends "the answer is always on disk").
-Never silently drop it from disk — the deferral is to a session, not to oblivion.
+Never silently drop it from disk — the deferral is to a resurface point, not to oblivion.
 
 ⛔ **DERIVE EVERY ITEM, PER ITEM, THIS INVOCATION.** A section with no command gets RECALLED
 while its siblings get derived — same message, same composer, same discipline (measured: an item
@@ -514,7 +525,8 @@ already derived every one of them:
   plan carries three, each explicitly superseding the last, and that chain is the record.
 - **EVERY SESSION-WIDE STATEMENT — a closability verdict, an open-items count, the owner/mine split, a "nothing owed" — derives over the WHOLE plan; the sites named in this file are instances of that rule, not its bound.** A closability verdict derived from the newest block alone is WINDOW-scoped however fresh it is — the newest block carries the delta, not the population. Derive the verdict, the open-items list and the owner/mine split over the WHOLE plan (every live row incl. ⏸/✅, every ledger row's terminal state, every dated block, this seat's open tracker rows) — the founding case: the 14:45Z digest read one block of 225 and called the session SAFE while 84 tracker rows and a day-one trigger sat open. ⛔ **THE WHOLE-PLAN READ IS AN ENUMERATION BY HEADING, NEVER A WHOLE-FILE `Read` — and "a read the run cannot afford" was the wrong name for the failure (a review verdict, 2026-09-13):** a long session's plan is over the Read tool's 262,144 B hard ceiling — ⚠️ **MEASURE YOURS (`wc -c`); every figure here is per-plan and has no fixed referent.** *(Read “this seat's at 1,400,000 B, 5.34×” until 2026-09-13: “this seat” resolves to whoever is READING in a file every seat reads. Four plans measured that day spanned 346,672 B to 1,929,895 B — 1.32× to 7.36× — and ALL of them are over the ceiling, so the rule holds on every one and never depended on the number.)*, so the tool REFUSES the whole file rather than the run declining to afford it, and an escape phrased as a budget call is taken every time, which turns the rule into a labelling convention. The method: `grep -nE '^#+ ' <plan>` enumerates every heading at every level (~49 KB on the 1.4 MB plan, against ~350K tokens for the file), then each dated block, the live-items list, the ledger and the queue sections are read by anchor with `offset`/`limit`. **Anchor on `^#+ `, never on `###` alone** — the closability supersession chain sits at `##`, `^###` reaches 41 of 223 dated headings on that plan, and the split inverts on other plans. A WINDOW claim (*"for the <arc>"*) is what a run writes when it did NOT enumerate, and it names the blocks it read.
 - **An owner ruling or deferral this session produced** goes onto the item's own row, verbatim,
-  with its date — the `⏸ owner-deferred` marker is the carrier that stops a closer re-raising it.
+  with its date — the `⏸ owner-deferred` marker is the carrier that stops a closer re-raising it
+  before its `→ resurface` point.
 - **An item that closed** gets a dated status flip on its existing row. It is not deleted and it
   does not age out.
 - **A section this run PROVED wrong** gets corrected, with one line saying what it used to say

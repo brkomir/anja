@@ -1,6 +1,7 @@
 ---
 name: me
-description: Interactive interface to who-the-system-thinks-you-are. Shows user_profile.md + feedback memories, walks you through a review of its claims, captures new working-style preferences mid-session. Read-only `/me` + interactive `/me check` + additive `/me learn <observation>`. Use when checking what the system has codified about your preferences, reviewing the profile, or adding a newly-surfaced preference.
+anja: writes
+description: What Claude's memory holds about your working style and preferences. Shows user_profile.md + the feedback_*.md memories, walks you through a review of the profile's claims, captures new preferences mid-session. Read-only `/me` + interactive `/me check` + additive `/me learn <observation>` + `/me learn-session` (the end-of-session scan /wrap runs). Use when checking what the system has recorded about your preferences, reviewing the profile, or adding a newly-surfaced preference (project decisions go to /session-memory).
 ---
 
 # Me — Identity & Preference Interface

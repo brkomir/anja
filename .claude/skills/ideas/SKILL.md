@@ -1,6 +1,7 @@
 ---
 name: ideas
-description: Show + maintain the product-idea register in IDEAS.md (capture → refine → promote pipeline + rejected-variants record). Use when capturing a new product idea, asking "what ideas do we have / what happened to idea X?", or checking what an ideation run produced. Analogue of /flows and /surfaces for the idea pipeline; companion to /backlog (which owns ranking).
+anja: writes
+description: "Show + maintain the unranked product-idea register in IDEAS.md (capture → refine → promote pipeline + rejected-variants record). Use when capturing a new product idea, asking \"what ideas do we have / what happened to idea X?\", or checking what a bulk ideation run (an expert panel or model sweep that generates many candidate ideas) produced. Companion to /backlog, which owns ranking and promotion into the build queue."
 ---
 
 # Ideas — Product Idea Register

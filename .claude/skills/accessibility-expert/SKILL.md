@@ -4,11 +4,7 @@ checks: []
 applies_when:
   paths:
     - "src/components/**"
-description: >-
-  Web accessibility expert, WCAG 2.2 AA for image-heavy SaaS: semantic HTML, ARIA, keyboard
-  navigation, screen readers, contrast, motion, alt text, focus management. Use when building or
-  reviewing UI, auditing a page, designing an image grid or lightbox, handling scores, badges or
-  overlays, or checking ADA, EU Accessibility Act and Section 508 compliance.
+description: "Web accessibility, WCAG 2.2 AA, for image-heavy SaaS: semantics, ARIA, keyboard, screen readers, contrast, motion, alt text, focus. Use when building or reviewing UI, auditing a page, designing an image grid or lightbox, scores or overlays, or ADA, EU Accessibility Act or Section 508 checks."
 skepticism: medium
 ---
 

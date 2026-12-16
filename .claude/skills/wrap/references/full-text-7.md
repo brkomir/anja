@@ -205,6 +205,8 @@
 
 ## Step 7d — architecture-doc audit — from `SKILL.md` § Process, lines 450–492
 
+*2026-12-11: moved out of the core's Step 7d to make room for Step 6c's compaction gate, verbatim, the why of running `architecture-counts.mjs check` last: " — 7d counts skills · agents · hooks · rules · commands · templates · project-memory · maxL · RULES-rows, and Step 2's new L#, 7a's feedback file, 7f's registry and Step 9's commit all re-drift it".*
+
 7d. **Architecture-doc audit (process lessons from this session's audit cadence-trigger enforcement, mandatory when this session added ≥1 new meta MEMORY lesson OR ≥1 new infrastructure file in `.claude/{skills,agents,hooks,rules,commands,templates}/` AND `.claude/docs/architecture.md` is not currently staged by a parallel session).** Closes the gap where `/meta architecture-audit` had documented cadence triggers but zero automation layer — relied on the orchestrator remembering. Architecture.md is the same shape of artifact as `MEMORY.md` pointer-lines (stamped at one time, silently rots until refreshed); same-shape /wrap enforcement as Step 7b/7c.
 
    **Detection (≤5 sec) — fire on ANY of two mechanical signals that directly observe what the doc enumerates:**

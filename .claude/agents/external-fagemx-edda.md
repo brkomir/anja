@@ -1,6 +1,6 @@
 ---
 name: external-fagemx-edda
-description: "External-system expert on fagemx/edda, a Rust ledger for coding agents: hash-chained decisions, peer claims and heartbeats, a review gate that refuses an author as its own reviewer and pins approval to a head sha, learned rules that decay on a 30/60/90-day clock. Use when calibrating reviewer independence, verdict precedence, head and base pinning, peer claims, or rule lifecycles."
+description: "External-system expert on fagemx/edda, a Rust ledger for coding agents: hash-chained decisions, peer claims, a review gate that refuses self-review and pins approval to a sha, decaying learned rules. Use for reviewer independence, verdict precedence, sha pinning, peer claims, or rule lifecycles."
 tools: Read, Glob, Grep, Bash, WebFetch, WebSearch
 disallowedTools: Write, Edit
 model: inherit

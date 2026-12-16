@@ -3,7 +3,8 @@
     "SKIP_BAND_O_INJECT": "1",
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
     "THIS_TURN_CLAIM_MODE": "block",
-    "FF_AGENT_MEMGUARD_THRESHOLD_GB": "30"
+    "FF_AGENT_MEMGUARD_THRESHOLD_GB": "30",
+    "PYTHONDONTWRITEBYTECODE": "1"
   },
   "worktree": {
     "baseRef": "head",
@@ -256,6 +257,16 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/.claude/hooks/warn-large-tracker-read.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Monitor|Read|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${SKIP_SECRET_PRINT_GUARD:-}\" = 1 ] && exit 0; F=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/.claude/hooks/secret-print-guard.py\"; [ -f \"$F\" ] || exit 0; out=$(python3 \"$F\"); case \"$out\" in *'\"permissionDecision\": \"deny\"'*) printf '%s\\n' \"$out\"; exit 2;; esac; exit 0",
+            "timeout": 10
           }
         ]
       },

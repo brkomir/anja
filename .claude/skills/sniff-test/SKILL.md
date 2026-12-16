@@ -1,11 +1,11 @@
 ---
 name: sniff-test
-description: Pre-emission self-audit on draft responses. Use BEFORE emitting any non-trivial draft that matches trigger conditions (draft >200 words / 2+ options for one question / hedging tokens present / external-authority escalation / position-flip from prior turn / user frustration markers in last 3 messages). Auto-fired by the orchestrator, not user-invoked. 15-check rubric catches sycophancy, hedging, verbosity, faux deference, defer drift, position-flipping, and option-splitting before send.
+description: Pre-emission self-audit on draft responses. Use BEFORE emitting any non-trivial draft that matches trigger conditions (draft >200 words / 2+ options for one question / hedging tokens present / external-authority escalation / position-flip from prior turn / user frustration markers in last 3 messages). Runs on `/sniff-test` or a by-name invocation (its auto-fire block is parked since 2026-09-23). 15-check rubric catches sycophancy, hedging, verbosity, faux deference, defer drift, position-flipping, and option-splitting before send.
 ---
 
 # Sniff-Test — Pre-Emission Defection Audit
 
-Self-applied audit on the response draft BEFORE emission. Catches sycophancy / verbosity / hedging / faux-deference patterns documented in academic literature + the source project's own L-numbered lesson history. Compact, conditional, **auto-fired** on high-risk drafts.
+Self-applied audit on the response draft BEFORE emission. Catches sycophancy / verbosity / hedging / faux-deference patterns documented in academic literature + the source project's own L-numbered lesson history. Compact and conditional; it runs when invoked (§ Invocation mode: the auto-fire block is parked).
 
 ## Why this exists
 
@@ -29,9 +29,9 @@ The body of the rubric below is calibrated against these failure modes.
 
 ## Invocation mode
 
-**Auto-fired, not user-invoked.** The orchestrator self-applies this skill when ANY trigger condition matches the draft. No `/sniff-test` slash invocation is required — it runs inline, silently, before emission. Owner sees only the (potentially rewritten) final response.
+**Runs on `/sniff-test` or when invoked by name.** The auto-fire block that once had the orchestrator self-apply it on every matching draft is PARKED since 2026-09-23 (round three of the exhortation cut) where no hook delivers it, so nothing fires it unasked. When run, it applies inline before emission and the owner sees only the (potentially rewritten) final response.
 
-Owner-invocable as `/sniff-test` only for retrospective testing (apply to a hypothetical or just-sent draft to see what would have changed).
+Owner-invocable as `/sniff-test` on a draft before it is sent, or retrospectively (a hypothetical or just-sent draft, to see what would have changed).
 
 ## Trigger conditions
 

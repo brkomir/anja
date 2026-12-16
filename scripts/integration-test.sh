@@ -16,6 +16,19 @@ DB_USER="test"
 DB_PASS="test"
 DB_NAME="app_test"
 
+# ── Walk-up guard: npm runs a script from the nearest package.json ABOVE the folder the command was typed in, so a
+#    run typed in a folder with none (any scratchpad folder under this repository) silently runs THIS checkout's
+#    migrations and suite instead of the one meant. npm sets INIT_CWD to the folder typed in; CI and every in-repo
+#    caller run from the root, so a different INIT_CWD is always a walk-up.
+ROOT_REAL="$(cd "$(dirname "$0")/.." && pwd -P)"
+# -ef compares device+inode, so a symlinked, case-different (APFS) or firmlinked spelling of the root is the root;
+#    a string compare refused a run from the root itself when the shell's PWD carried a different case.
+if [ -n "${INIT_CWD:-}" ] && [ "${INTEGRATION_ALLOW_SUBDIR:-}" != "1" ] && ! [ "$INIT_CWD" -ef "$ROOT_REAL" ] \
+   && ! [ "${npm_config_prefix:-/nonexistent}" -ef "$ROOT_REAL" ]; then   # an explicit `npm --prefix <this root>` is not a walk-up
+  printf "\033[31m%s\033[0m\n" "integration-test: typed in ${INIT_CWD}, which is not this checkout's root, so npm walked up to ${ROOT_REAL}; cd to the root of the checkout you mean (or INTEGRATION_ALLOW_SUBDIR=1)" >&2
+  exit 1
+fi
+
 # ── Docker reachability gate (2026-08-21, measured false-green) ──────────────
 # Without this, a down daemon (colima stopped) printed the connect failure,
 # collected ZERO tests, ran the EXIT trap, and exited 0 — so any gate reading

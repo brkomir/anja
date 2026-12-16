@@ -1,5 +1,6 @@
 ---
 name: report
+anja: writes
 description: Build ONE self-contained local HTML page that shows one session topic, arc, run or artifact in detail — visually and structurally, one row per item, images that open full-size, colour for right/wrong, the numbers in cells, the answer at the top. Use when the owner asks for a report, when a subject has more than about three moving parts (a multi-frame verdict, a model comparison, a smoke or eval run, a fork with measurements), or when a readout would otherwise be a long prose wall.
 ---
 
@@ -72,8 +73,9 @@ A number the page cannot source gets a visible **unverified** mark in its cell, 
    fail after a later pass drew the question why, 2026-10-20).
 7. **Sources at the bottom.** A `.meta` paragraph naming every artifact the page was derived from
    (file names, shas, the command that produced them) so a reader can regenerate it.
-8. **Decisions, if any, in their own block** near the top: what needs the owner, my recommendation first,
-   what happens if the owner says nothing — the `/summary` §2 rule, rendered.
+8. **Decisions, if any, in their own block** near the top: what needs the owner, my recommendation first
+   with one sentence of why, what happens if the owner says nothing — the `/summary` §2 rule, rendered; the
+   decisions block goes to a separate fresh reader on its pinned bytes before the owner sees it.
 9. **A legend in plain words, and what the owner is asked to judge.** Directly under the `.note`: one line per mark
    drawn on an image (each box, line and colour) and per column header that is not plain English, saying
    what the mark IS in the photograph and what it tells the owner — never the name of the computation behind it
@@ -121,6 +123,9 @@ body{font:15px/1.45 -apple-system,Helvetica,Arial,sans-serif;margin:24px auto;ma
    (2026-09-17 and 2026-09-19: one with seven rows of the wrong frames and an empty
    assets folder, two whose images did not render). There is no privacy exception: no photo used on these pages is private,
    so every target is committed beside the page and the check has nothing to skip.
+   One registered exception, which is not a privacy one: a study whose registration forbids committing its
+   frames links those frames from the gitignored cache by absolute path; the check still stats each one, so
+   such a page renders them only on the machine that holds the cache, and its meta line says so.
 6. **Commit** the page + assets + generator with `scripts/safe-commit.sh` (explicit files, own counts);
    a `--signal info` FYI to the live hub per the records rule; a `--code` request when a reusable
    generator under `scripts/` shipped.

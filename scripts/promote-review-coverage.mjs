@@ -44,9 +44,21 @@
 // THE FOLD RULE in analyze(), v1.25). CHANGES-REQUESTED and UNRESOLVED
 // list too, as NOT DISPOSED "no later row names it with a clearing verdict": the lib's DISPOSITIVE_VERDICTS holds both
 // because the review LOOP reached a terminal state, not because the commit is cleared, so such a verdict clears only
-// when a LATER row names the commit in a Commit, Verdict or Mail cell, or through a range, with a dispositive verdict outside that pair (a range row never clears such a row that names the commit in its cut Commit cell: only a later row naming the commit by token does, the hold arm's rule) (a
-// row citing it there in passing closes it too), and a pending fold fails closed, never covered-with-debt. A
-// Note-cell mention never closes such a verdict (notes also say "loop open").
+// when a LATER row names the commit in its COMMIT cell (the whole cell, past the cut too), or through a range, with a
+// dispositive verdict outside that pair (a range row never clears such a row that names the commit in its cut Commit
+// cell: only a later row naming the commit by token does), and a pending fold fails closed, never covered-with-debt.
+// THE CLOSURE RULE, narrowed in v1.35: until then a later clearing row naming the commit in its Verdict or Mail cell
+// closed it too, so a row citing it there in passing did, including one saying the commit stays open; two such rows
+// cleared their commit on one range. Of the 221 Verdict-cell mentions of an open commit in FOLD-VERIFIED rows, 28 sat
+// within 60 characters of a stays-open or new-finding word; of the 25 newest of those, 19 said the commit stays open.
+// Neither the Verdict nor the Mail cell clears now; the Commit cell is where the ledger header tells the hub to name
+// every commit a fold-verify closes. On that range it moved exactly those two: one refuses, and the other moves to
+// FOLD-CLEARED, because THE FOLD RULE clears it through a fold whose FOLD-VERIFIED row leaves one of its findings with
+// the owner (a fold that covers part of a verdict without saying so in its subject: that rule's known limit, and the
+// line /promote shows the owner). The cost is history: on a longer range 17 commits move: 11 shipped ones now read
+// open, 6 whose loops the hub closed in Verdict-cell prose and 5 whose clearing row itself names an item still open or
+// deferred, and 4 more pass as FOLD-CLEARED. A Note-cell mention never closes such a verdict (notes also say "loop
+// open"). The hold arm still lifts a HOLD on a Verdict- or Mail-cell mention.
 //
 // WHAT IT CANNOT SEE. A request mailed but not yet seated by the hub has no ledger row, so it reads as
 // never sent; the mail store is not read (it prunes after 24-72 h). The verdict arm classifies a row by its
@@ -205,9 +217,12 @@ export function sessionOf(body) {
 /** Ledger rows -> the hex tokens they name (Commit/Verdict/Mail cells), the tokens only a Note names
  *  (-> its 1-based line), the ranges the Commit cells name, and `coveredByRow`: each of those tokens and
  *  range texts (`A..B` / `A^..B`) -> {verdict, dispositive, when, line} of the NEWEST row naming it, the
- *  verdict arm's source wherever the lib's cut-Commit-cell parse has no entry. `closingByRow` /
- *  `nonClearingByRow`: each token -> the newest row naming it whose verdict clears (dispositive, outside
- *  NON_CLEARING) / is in NON_CLEARING, range texts included; `holdByRow` the same for a HOLD_VERDICTS row, tokens only. Kept per class because `coveredByRow` holds only the newest row, where an
+ *  verdict arm's source wherever the lib's cut-Commit-cell parse has no entry. `closingByRow`: each token in a row's
+ *  COMMIT cell (the whole cell, past the cut too), and each range text, -> the newest such row whose verdict clears
+ *  (dispositive, outside NON_CLEARING); a Verdict- or Mail-cell mention never clears (v1.35, THE CLOSURE RULE in the
+ *  header). `holdLiftByRow`: the same over the Commit, Verdict and Mail cells, tokens only, read by the hold arm alone.
+ *  `nonClearingByRow`: each token in any of the three cells, range texts included, -> the newest NON_CLEARING row;
+ *  `holdByRow` the same for a HOLD_VERDICTS row, tokens only. Kept per class because `coveredByRow` holds only the newest row, where an
  *  arrival row would hide an older closing or CHANGES-REQUESTED row from the closure rule. `cutByRow` / `cutNonClearingByRow`:
  *  the same for tokens in the CUT Commit cell (the rows the lib's lookup reads); `cutRangeByRow`: range texts written before
  *  that cut, so a range cited in prose after it never decides a verdict. */
@@ -216,7 +231,8 @@ export function parseLedgerRefs(text) {
   const noteTokens = new Map();
   const ranges = [];
   const coveredByRow = new Map();
-  const closingByRow = new Map();
+  const closingByRow = new Map(); // Commit-cell tokens and range texts only (v1.35)
+  const holdLiftByRow = new Map(); // Commit, Verdict and Mail cells: the hold arm's lift, unchanged by v1.35
   const nonClearingByRow = new Map();
   const holdByRow = new Map();
   const noteClosingByRow = new Map(); // token -> the newest row whose Note cell alone names it, with a clearing verdict
@@ -243,7 +259,12 @@ export function parseLedgerRefs(text) {
       coveredByRow.set(t, row);
       if (HOLD_VERDICTS.has(row.verdict)) holdByRow.set(t, row);
       if (NON_CLEARING.has(row.verdict)) nonClearingByRow.set(t, row);
-      else if (row.dispositive) closingByRow.set(t, row);
+      else if (row.dispositive) {
+        holdLiftByRow.set(t, row);
+        // A Verdict or Mail cell names commits in passing, and on a clearing row often to say they stay open
+        // (a clearing row that keeps one item open names its commit there), so only the Commit cell clears (v1.35).
+        if (toks.includes(t)) closingByRow.set(t, row);
+      }
     }
     for (const t of commitCellShas(r.commit)) { cutByRow.set(t, row); if (NON_CLEARING.has(row.verdict)) cutNonClearingByRow.set(t, row); }
     for (const t of long(r.note)) {
@@ -260,7 +281,7 @@ export function parseLedgerRefs(text) {
       else if (row.dispositive) closingByRow.set(text, row);
     }
   }
-  return { rowTokens, noteTokens, ranges, rows, coveredByRow, closingByRow, nonClearingByRow, holdByRow, noteClosingByRow, cutByRow, cutNonClearingByRow, cutRangeByRow };
+  return { rowTokens, noteTokens, ranges, rows, coveredByRow, closingByRow, holdLiftByRow, nonClearingByRow, holdByRow, noteClosingByRow, cutByRow, cutNonClearingByRow, cutRangeByRow };
 }
 
 /** The open hold rows of a todo.txt: `- [ ] HUB-HOLD-<…>` rows, each with the hex tokens its NAME carries (7-40) and
@@ -386,7 +407,7 @@ export function analyze({ cwd, range, ledgerText, todoText = null }) {
     .split("\n").filter(Boolean).reverse(); // oldest first
   const inScopeSet = new Set(inScope);
 
-  const { rowTokens, noteTokens, ranges, rows, coveredByRow, closingByRow, nonClearingByRow, holdByRow, noteClosingByRow, cutByRow, cutNonClearingByRow, cutRangeByRow } =
+  const { rowTokens, noteTokens, ranges, rows, coveredByRow, closingByRow, holdLiftByRow, nonClearingByRow, holdByRow, noteClosingByRow, cutByRow, cutNonClearingByRow, cutRangeByRow } =
     parseLedgerRefs(ledgerText);
   const resolved = resolveCommits(cwd, new Set([...rowTokens, ...noteTokens.keys()]));
   const bySha = new Set([...rowTokens].map((t) => resolved.get(t)).filter(Boolean));
@@ -455,7 +476,8 @@ export function analyze({ cwd, range, ledgerText, todoText = null }) {
   // reviewed commit's verdict. Null lists (never clean).
   const shaVerdicts = parseLedgerShas(ledgerText);
   const rowOf = new Map(); // full sha -> newest row naming it in a Commit, Verdict or Mail cell
-  const closingRowOf = new Map(); // full sha -> newest such row with a clearing verdict (dispositive, not NON_CLEARING)
+  const closingRowOf = new Map(); // full sha -> newest row naming it in its COMMIT cell with a clearing verdict (v1.35)
+  const holdClosingRowOf = new Map(); // full sha -> newest Commit/Verdict/Mail-cell row with a clearing verdict: lifts a HOLD
   const nonClearingRowOf = new Map(); // full sha -> newest such row reading CHANGES-REQUESTED or UNRESOLVED
   const keepNewest = (map, h, row) => { if (row && !(map.get(h)?.line > row.line)) map.set(h, row); };
   for (const [t, row] of coveredByRow) {
@@ -463,13 +485,15 @@ export function analyze({ cwd, range, ledgerText, todoText = null }) {
     if (!h) continue;
     keepNewest(rowOf, h, row);
     keepNewest(closingRowOf, h, closingByRow.get(t));
+    keepNewest(holdClosingRowOf, h, holdLiftByRow.get(t));
     keepNewest(nonClearingRowOf, h, nonClearingByRow.get(t));
   }
   // A row naming the commit only through `A..B` feeds the same newest-row maps: read
   // after the token maps, a newer range-only CHANGES-REQUESTED row on a commit an older row names by sha never became its
-  // source, so the printed go passed the commit under the older row. The hold arm keeps the token-only clearing map: a
-  // range row neither holds a commit there nor releases one.
-  const holdClosingRowOf = new Map(closingRowOf);
+  // source, so the printed go passed the commit under the older row. settle()'s pin keeps the token-only clearing map: a
+  // range row never releases a commit an older row names by sha. The hold arm reads holdClosingRowOf, which a
+  // range row never feeds either.
+  const tokenClosingRowOf = new Map(closingRowOf);
   const rangeRowOf = new Map(); // full sha -> newest row naming it through a range
   for (const [h, texts] of rangeTexts) {
     for (const t of texts) {
@@ -515,7 +539,7 @@ export function analyze({ cwd, range, ledgerText, todoText = null }) {
   const foldMemo = new Map(); // full sha of F -> the row that clears it, or null; null first, so a cycle clears nothing
   // The row that verifies fold F: F's OWN verdict, as verdictOf picks it for every commit (its cut Commit-cell row, or a
   // newer range row naming it; when the lib's Commit-cell lookup carries no row, the cut row), or a chain clearance through
-  // F's own fold (`foldOf`). Never settle()'s substitute, the newest LATER row that only mentions F (closingRowOf), which
+  // F's own fold (`foldOf`). Never settle()'s substitute, a LATER row naming F in its Commit cell or through a range (closingRowOf), which
   // re-dated a fold past a newer REJECT on the original (a review's finding). It
   // verifies only when it opens with a FOLD_APPROVALS word.
   const clearedBy = (f) => {
@@ -564,7 +588,7 @@ export function analyze({ cwd, range, ledgerText, todoText = null }) {
     // A CHANGES-REQUESTED / UNRESOLVED row naming the commit in its cut Commit cell clears only on a LATER row naming it by
     // token, as a hold does: a range's members are computed (ancestry and the tip's session), never named.
     const shaOpen = cutNonClearingRowOf.get(h);
-    const pinned = shaOpen && !(holdClosingRowOf.get(h)?.line > shaOpen.line);
+    const pinned = shaOpen && !(tokenClosingRowOf.get(h)?.line > shaOpen.line);
     // Pinned: the newest such row, or the pinned row itself once a later range row has cleared every newer one.
     if (pinned) verdict = closingRowOf.get(h)?.line > prior.line ? shaOpen : prior;
     else if (verdict && !verdict.dispositive && !NON_CLEARING.has(verdict.verdict) && prior
@@ -593,7 +617,8 @@ export function analyze({ cwd, range, ledgerText, todoText = null }) {
   };
 
   // THE HOLD ARM: every non-merge commit in the range, src/ or not. A commit is held while the newest row naming it with
-  // a HOLD verdict (in a Commit, Verdict or Mail cell) has no LATER row naming it with a clearing verdict. Keyed on the
+  // a HOLD verdict (in a Commit, Verdict or Mail cell) has no LATER row naming it, in any of those three cells, with a
+  // clearing verdict (holdClosingRowOf; v1.35 narrowed the verdict arm's closure rule to the Commit cell, not this). Keyed on the
   // hold row's own line rather than on the newest verdict, because a fold-verify often names the held commit only in a
   // later row's Verdict cell ("FOLD-VERIFIED (<sha>)"), which the lib's Commit-cell lookup never sees.
   const holdRowOf = new Map();

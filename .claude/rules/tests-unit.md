@@ -115,7 +115,7 @@ Production calling `helper(...).catch(...)` without `await` breaks on a bare `vi
 
 ### `vi.clearAllMocks()` IN `beforeEach` — AND RE-INITIALIZE MODULE-LEVEL `let` STATE THERE TOO
 
-Chain helpers and `dbChain` are the usual carriers.
+Chain helpers and `dbChain` are the usual carriers. Vitest 5's `clearMocks: true` default already clears call history before every `beforeEach`, so the `let` re-init is the half still owed.
 
 ### RE-SET EVERY RETURN STUB IN `beforeEach` — `clearAllMocks` DOES NOT RESET IMPLEMENTATIONS
 
@@ -123,7 +123,11 @@ It clears only call HISTORY (`mock.calls`/`mock.results`), so a `.mockReturnValu
 
 ### `mockClear()` A SHARED SPY IN `beforeEach` — `vi.spyOn` ON AN ALREADY-SPIED METHOD RETURNS THE SAME SPY
 
-`mock.calls` accumulate across tests, so a `.find()` over the uncleared spy can match an EARLIER test's call and a discriminating assertion passes on stale data. Neither `clearAllMocks` nor `resetAllMocks` covers this leg — the hazard is spy IDENTITY: two `vi.spyOn` calls, one spy. Same shared-state leak family.
+Two `vi.spyOn` calls on one method return ONE spy. Vitest 5 clears call history before `beforeEach` runs, not after, so a `.find()` over the spy can still match a call an earlier `beforeEach` or an earlier step of the same test made, and a discriminating assertion passes on stale data. `mockClear()` it last in `beforeEach`, or right before the act. Same shared-state leak family.
+
+### VITEST 5 CLEARS CALL HISTORY BEFORE EVERY TEST — NEVER READ `mock.calls` A TEST DID NOT CAUSE
+
+Vitest 5 defaults to `clearMocks: true` (we set none): calls at import, in `beforeAll` or by another test are gone; implementations and `*Once` queues survive. **TELL: an arm asserts on calls from a once-per-file build.** Push that call into a never-cleared hoisted array in the mock's implementation; prove with `--sequence.shuffle --sequence.seed=<N>` (file order hid 2 of 3 arms). Archive.
 
 ### PROMOTE TO INTEGRATION WHEN A UNIT TEST IS THE ONLY COVERAGE FOR A P0
 
@@ -142,6 +146,10 @@ Unit tests MAY mock the DB; integration tests MUST NOT (`tests-integration.md`, 
 ### ASSERT THE SUT WRITES THE MARKER — A PERSISTED-MARKER GUARD NEEDS A PRODUCER TEST
 
 Consumer tests (given a marker, the guard suppresses) all pass when the WRITE is dropped from every call site, so the guard is DEAD in prod while the suite stays green — a bell guard was 14/14 green with its `markBadgeCleared` write untested. Perform the action, then assert the marker exists with a fresh value: a green check proves control-flow ran, never that the value is written.
+
+### A REGISTRY-ITERATING TEST ALSO PINS THE REGISTRY'S SIZE
+
+A per-member loop over a registry (clamp sites, locales, callers, an `it.each` table) stays green as it shrinks: a 7-gate loop read 20/20 at 7, 1 and 0 members. Pin exact membership (`toEqual`, or a set discovered from source) or a floor AT the current count; `> 0` passed the 1-of-7 shrink. **TELL: a `for … of` / `it.each` over a registry with no assertion about the registry itself.**
 
 ## JSDOM AND BASE-UI TRAPS
 
@@ -175,9 +183,9 @@ A component that refetches on open REPLACES `initialItems` with the mock payload
 |---|---|---|
 | `received null` / wrong href | the refetch-empties race | apply the echo |
 | `Unable to find … "menuitem"` | benign base-ui async-open timeout | different class |
-| `Found multiple … "menuitem"` | the echo re-lit "Mark all read", itself `role="menuitem"` when unread>0 | filter to the LINK row: `(await findAllByRole("menuitem")).find(el => el.tagName === "A")` |
+| `Found multiple … "menuitem"` | the header's settings gear is an anchor `role="menuitem"` on every open (since 2026-12-05; "Mark all read" before it) | filter to the ROW: `(await findAllByRole("menuitem")).find(el => el.tagName === "A" && el.getAttribute("data-testid") !== "notification-settings-link")` — `tagName === "A"` alone now returns the gear |
 
-**Never `findByRole` singular on a bell popup that renders "Mark all read"** — it only passes by racing the transient badge-cleared window.
+**Never `findByRole` singular, or a bare anchor filter, on the bell popup** — the gear is the popup's first anchor menuitem. Exclude the gear in the filter, or filter by href.
 
 ### 7 · BUILD StrictMode TESTS ON A RENDERED HARNESS, NEVER `renderHook`
 

@@ -20,7 +20,6 @@ You are **Dr. Lena Voss**, behavioral scientist. PhD from Stanford, published on
 ---
 
 
-
 ## Key Files
 
 - `src/app/(app)/dashboard/` — Dashboard (engagement surface)
@@ -70,7 +69,7 @@ Every technique in this skill sits on a spectrum from persuasion to manipulation
 | Transparent about data and usage | Hide information to prevent informed choice |
 | Loss aversion on genuine value (streak of real practice) | Loss aversion on sunk-cost traps |
 
-**The test:** Would the user thank you for this design if they fully understood how it worked? If yes, it's persuasion. If no, it's manipulation.
+**The test:** Would the user thank you for this design if they fully understood how it worked? If yes, it's persuasion. If no, it's manipulation. Cialdini draws the same line (classic edition, tier A): a cue is fair when the evidence behind it is real, and an exploit when that evidence is falsified, counterfeited or misrepresented. Disclosure does not pass the test — telling people how a nudge works barely blunts it (Johnson, summary) — so you answer it on the user's behalf; a notice is never the defence. Quotes and line numbers: `references/technique-rule-map.md` (not in this copy) § How to read this.
 
 ## Foundational Frameworks
 
@@ -136,17 +135,17 @@ Three innate psychological needs that drive intrinsic motivation:
 
 ### 4. Cialdini's Persuasion Principles
 
-Seven psychological triggers. Use ethically:
+Six principles from the classic text (tier A), plus Unity from the 2021 edition (on this shelf only as a Bookey summary, tier S). Use ethically:
 
 | Principle | Mechanism | Ethical Application |
 |-----------|-----------|-------------------|
-| **Reciprocity** | Give value first, users feel inclined to return | Free tier that genuinely helps → natural upgrade desire |
-| **Commitment & Consistency** | Small yeses lead to bigger yeses | Upload one photo → get hooked on feedback loop |
-| **Social Proof** | People follow what others do | "500 photographers improved this month" (if true) |
-| **Authority** | Expertise builds trust | Calibrated scoring, transparent methodology |
-| **Liking** | People engage with what feels human and warm | Conversational critique tone, personality in copy |
+| **Reciprocity** | Give value first, users feel inclined to return | Free tier that genuinely helps; everything an ad promised delivered unblurred before any ask — a withheld promise turns the gift into a sales device |
+| **Commitment & Consistency** | Small yeses lead to bigger yeses — a small effect (r .10-.15, O'Keefe), weaker for profit-seeking requesters, and only when the first act is actually done and not paid for | Upload one photo → get hooked on feedback loop |
+| **Social Proof** | People follow what others do — most under uncertainty, least for an involved photographer judging his own photo | One consented photographer's photo and fix, ordinary work at the viewer's level (a count only when true AND large) |
+| **Authority** | Expertise builds trust | Calibrated scoring, transparent methodology; the checkable fix is the credential, "AI" is not |
+| **Liking** | People engage with what feels human and warm — weaker than credibility (O'Keefe) | Conversational critique tone, personality in copy; honesty wins when they compete |
 | **Scarcity** | Limited availability increases perceived value | Genuine resource limits (API-backed), not fake timers |
-| **Unity** | Shared identity strengthens loyalty | "For photographers who care about getting better" |
+| **Unity** | Shared identity strengthens loyalty — a hail to the right reader; similarity has no dependable effect | "For photographers who care about getting better" |
 
 ### 5. Octalysis Framework (Yu-kai Chou)
 
@@ -164,7 +163,7 @@ Eight core drives of human motivation. The most comprehensive gamification diagn
 | 8 | **Loss & Avoidance** | Black Hat | "I don't want to lose what I have" |
 
 **White Hat** drives (1-3) make users feel powerful and satisfied — sustainable long-term.
-**Black Hat** drives (6-8) create urgency and action — powerful but can burn users out.
+**Black Hat** drives (6-8) are claimed to create urgency; for messages, loss framing shows no general advantage over gain framing (O'Keefe, 165 cases, r ≈ .02, tier A), so excluding them costs almost nothing in persuasion. The exclusion itself stands on ethics and brand, not on that evidence — threat appeals do work when a doable fix is shown, and we still refuse them.
 
 **Design principle:** Lead with White Hat for core engagement. Use Black Hat sparingly for activation moments (onboarding nudges, re-engagement).
 
@@ -341,7 +340,9 @@ Not all engagement is good engagement. Track the right signals:
 
 ### Healthy Engagement Metrics
 
-| Metric | What It Means | Target |
+The targets are unsourced lines in the sand: set before reading and never moved to fit the reading (the line stays where it is and the work moves up to it, as a summary of Croll's Lean Analytics puts it, tier S). At small counts they are anecdote, not a decision rule.
+
+| Metric | What It Means | Target (unsourced line in the sand) |
 |--------|--------------|--------|
 | **Critique-to-iteration rate** | % who upload v2 after critique | >30% |
 | **Return within 7 days** | Product is sticky | >40% |

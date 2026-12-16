@@ -1,6 +1,7 @@
 ---
 name: review-queue
-description: Read-only status of the review hub plus the queue table — who is the hub, what is waiting, what was acknowledged but never answered, and where the ledger and the mail store disagree. Use when asking who the review hub is, whether a delegated commit has come back, or which review requests were acknowledged but never answered; and before assuming a review loop is closed.
+anja: reads, needs peers
+description: "Read-only status of the review hub (the session that reviews the other sessions' commits) plus its queue table: who is the hub, what is waiting, what was acknowledged but never answered, what is owed, and where the review ledger and the inter-session mail store disagree. Use when asking who the review hub is, whether a commit sent to it for review has come back, or which review requests were acknowledged but never answered; and before assuming a review loop is closed."
 ---
 
 # Review Queue — the hub's status and its table, derived every run

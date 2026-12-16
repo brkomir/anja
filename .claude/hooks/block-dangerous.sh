@@ -232,7 +232,7 @@ if echo "$cmd" | grep -qE '(^|[;&(|])[[:space:]]*git[[:space:]]+(add[[:space:]]+
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
     "permissionDecision": "deny",
-    "permissionDecisionReason": "BLOCKED by block-dangerous.sh: zsh word-split trap — a $VAR passed to git add / commit -o / rm. The Bash tool runs zsh, where $VAR (quoted OR unquoted) is ONE word (no space/newline split), so a computed file LIST becomes a single bogus pathspec and NOTHING stages, silently. Fix: list the paths explicitly inline, pipe the producer to xargs ('... | xargs git add'), or use ${(f)VAR} / ${=VAR}; verify with 'git diff --cached --name-only'. Promoted warn->block 2026-06-29 (the warn fired to stderr but went unseen)."
+    "permissionDecisionReason": "BLOCKED by block-dangerous.sh: zsh word-split trap — a $VAR passed to git add / commit -o / rm. The Bash tool runs zsh, where $VAR (quoted OR unquoted) is ONE word (no space/newline split), so a computed file LIST becomes a single bogus pathspec and NOTHING stages, silently. Fix: list the paths explicitly inline, pipe the producer to xargs ('... | xargs git add'), or use ${=VAR} (never ${(f)VAR}: the harness rm-safety parser refuses a zsh parameter flag whole); verify with 'git diff --cached --name-only'. Promoted warn->block 2026-06-29 (the warn fired to stderr but went unseen)."
   }
 }
 JSON

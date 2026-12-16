@@ -1,6 +1,7 @@
 ---
 name: triggers
-description: Scan todo.txt revisit-triggers and surface deferred items whose condition just became doable now (+ already-done reconcile candidates). Use when asking "what deferred work is unblocked right now?", after a batch of commits, or before picking up backlog work.
+anja: starts helpers
+description: "Scan the revisit conditions on deferred todo.txt rows (their machine-checkable `meta:` blocks) and list rows whose condition has fired while the work is not done, plus done-but-unchecked rows. Deterministic, no model. `/triggers triage` also has read-only helpers sort each fired row (done, obsolete, live, re-key, promote) and commits the checked closures. Use when asking \"what deferred work is unblocked right now?\", after a batch of commits, or before picking up backlog work. To triage any open rows with the owner, use /todo triage."
 ---
 
 # Defer-Trigger Scan

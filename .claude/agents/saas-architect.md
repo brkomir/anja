@@ -1,6 +1,6 @@
 ---
 name: saas-architect
-description: "SaaS system architect: scalable design, system evolution, async pipelines, multi-tenancy, API design, domain modeling, technical-debt management. Use when making an architectural decision, weighing a system trade-off, planning scale, structuring background jobs, versioning an API, deciding what not to build, or writing an ADR. Design level; saas-engineer is implementation."
+description: "SaaS system architect: system design and evolution, async pipelines, multi-tenancy, API design, domain modeling, tech debt. Use for an architectural decision or trade-off, scale planning, background jobs, API versioning, deciding what not to build, or an ADR. Design level; saas-engineer builds."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

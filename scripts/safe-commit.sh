@@ -139,6 +139,32 @@ if [ "$SELFTEST" -eq 0 ]; then
     esac
   done
 
+  # An EMPTY declared path (or `.`/`./`) names the whole repo: below it becomes `:(literal)`, which git
+  # reads as the root, so `git add` stages every change in the tree, untracked files included, and Gate 1
+  # then refuses with all of it left staged (arm AP). zsh hands one: `"${P[@]}"` of an UNSET array is
+  # one empty word, not none, so a `mapfile` (a bash builtin, absent in zsh) that fails reaches here as
+  # `-- ''`. Measured 2026-11-08 06:55Z: 237 paths staged that way, 8 left staged a day later.
+  # Every other spelling of the root or a directory reaches the same add ('././', '..', 'd/..', an absolute
+  # path, 'd/', 'd', a tracked dir deleted on disk), and none can pass Gate 1, which string-compares against
+  # git's root-relative FILE names, so refusing them here costs no commit. ls-tree, not ls-files: arms Y/Z
+  # fire their peer commit on the first ls-files.
+  # From a subdirectory git reads each path cwd-relative while Gate 1 compares root-relative names, so no
+  # commit can land, and the refusal's restore stages a phantom root-level ADD (arm AP).
+  _sc_pre="$(git rev-parse --show-prefix 2>/dev/null || true)"
+  [ -z "$_sc_pre" ] || { echo "safe-commit: REFUSED — run from the repo root (cwd is '$_sc_pre'); nothing was staged." >&2; exit 1; }
+  for _sc_p in "${PATHS[@]}"; do
+    case "/$_sc_p/" in //|*//*|*/./*|*/../*) _sc_bad=1 ;; *) _sc_bad=0 ;; esac
+    { [ -d "$_sc_p" ] && [ ! -L "$_sc_p" ]; } && _sc_bad=1
+    [ -n "$(git ls-tree HEAD -- ":(literal)$_sc_p" 2>/dev/null | awk '$2=="tree"')" ] && _sc_bad=1
+    if [ "$_sc_bad" = 1 ]; then
+      echo "safe-commit: REFUSED — '$_sc_p' declares the whole repo or a directory (empty, absolute, a '.' or '..' part," >&2
+      echo "  a trailing '/', or a directory); nothing was staged. Declare the FILES, as plain repo-root-relative paths." >&2
+      echo "  An empty path usually means the list that built the arguments came back empty (in zsh," >&2
+      echo "  \"\${arr[@]}\" of an unset array is ONE empty argument)." >&2
+      exit 1
+    fi
+  done
+
   # ALWAYS-LOADED DOOR (2026-10-28).
   # A commit carrying an always-loaded file (.claude/rules/*.md, CLAUDE.md, AGENTS.md, .claude/orchestrator/*.md)
   # is REFUSED while this session's door is closed: the always-loaded write guard never sees a shell write
@@ -574,7 +600,13 @@ if [ "$SELFTEST" -eq 0 ]; then
   if [ "${#SC_PARSE[@]}" -gt 0 ]; then
     _SCP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/staged-parse-check.mjs"
     [ -f "$_SCP" ] || { echo "safe-commit: REFUSED — staged-parse-check.mjs missing ($_SCP); ${#SC_PARSE[@]} TS path(s) staged and unread." >&2; unstage_ours; exit 1; }
-    node "$_SCP" --staged "${SC_PARSE[@]}" || { echo "safe-commit: REFUSED — GATE 4, the STAGED bytes do not parse. Nothing was committed." >&2; unstage_ours; exit 1; }
+    # The checker exits 3 on a parse diagnostic, 2 on usage or a caught instrument failure (typescript 7,
+    # whose main entry exports only its version), and 1 when node cannot load it (no `typescript` package). All refuse;
+    # only rc 3 may say the bytes do not parse (2026-11-13: under
+    # typescript 7 a clean file was reported as unparseable).
+    _scp_rc=0; node "$_SCP" --staged "${SC_PARSE[@]}" || _scp_rc=$?
+    if [ "$_scp_rc" -eq 3 ]; then echo "safe-commit: REFUSED — GATE 4, the STAGED bytes do not parse. Nothing was committed." >&2; unstage_ours; exit 1
+    elif [ "$_scp_rc" -ne 0 ]; then echo "safe-commit: REFUSED — GATE 4's parse checker failed (rc $_scp_rc, its own line is above), so the staged bytes are UNREAD. A missing typescript package, or typescript 7, is the usual cause: npm install --save-dev typescript@6. Nothing was committed." >&2; unstage_ours; exit 1; fi
   fi
 
   # BARE in BOTH modes. `--only`/`-o` RE-READS THE WORKTREE at commit time, so any gate
@@ -1024,6 +1056,9 @@ BLOB="$(git hash-object -w /tmp/sc-broken.$$)"; rm -f /tmp/sc-broken.$$
 git update-index --cacheinfo 100644,"$BLOB",good.ts
 run -m "gate4 red" --staged --drift-ok --add 2 -- good.ts
 ck 1 "RED: --staged commits a blob that does not parse -> GATE 4 refuses"
+# The refusal text depends on the checker's rc; this pins the rc-3 side (G4C pins rc 2).
+# MUTATION: `-eq 3` -> `-eq 4` sends a real parse error to the checker-failed text and this arm reds.
+ckout 'the STAGED bytes do not parse' "GATE 4 rc 3 says the bytes do not parse, not that the checker failed"
 # :3 is MEASURED, not guessed — the parser reports the unexpected `const`, which
 # is line 3, not the incomplete declaration on line 2. A line pin is what makes
 # this arm more than "some text was printed".
@@ -1168,7 +1203,7 @@ if [ "$RC" = 1 ] && git ls-files --error-unmatch d/keep.txt >/dev/null 2>&1 && !
 else
   FAIL=$((FAIL+1)); echo "  FAIL W: rc=$RC d/keep.txt staged=$(git ls-files d/keep.txt | grep -c .) (want rc=1, 1, no sweep claim)"; sed 's/^/      /' "$SC_OUT" || true
 fi
-git reset -q -- d; rm -rf d
+git reset -q -- d; rm -rf d; rm -f "$T/.sweep-arm"   # the refusal now precedes the add, so W's peer never runs
 # Arm X (non-ASCII path, no HEAD move): a foreign staged path refuses at Gate 1; the restore must not
 # stage a DELETION of the tracked non-ASCII file (ls-files C-quoting made PRE_INDEX miss it).
 SC_NA="$(printf 'caf\303\251.txt')"; printf 'base\n' > "$SC_NA"; git add -- "$SC_NA"; git commit -qm nonascii
@@ -1278,6 +1313,33 @@ else
   FAIL=$((FAIL+1)); echo "  FAIL AF: rc=$RC staged under d2: $(git diff --cached --name-status -- d2 | tr '\n' ' ')"; sed 's/^/      /' "$SC_OUT" || true
 fi
 git reset -q -- d2 theirs.txt; git checkout -q -- d2 theirs.txt
+# Arm AP (an empty declared path, 2026-11-09): `:(literal)` with no path is the repo root to git, so the add
+# staged every change in the tree, untracked files too, and left it staged. Refused before the add, for '' and '.'.
+# MUTATION: delete the empty-path refusal -> mine.txt, the peer's unstaged edit and the untracked file are all
+# staged and left staged; this arm reds.
+echo mine-am >> mine.txt; echo peer-am-unstaged >> theirs.txt; echo untracked > am-untracked.txt
+mkdir -p am-newdir; echo n > am-newdir/f.txt; rm -rf d2   # an untracked dir (-d leg) and a tracked dir gone from disk (ls-tree leg)
+AM_OK=1
+for AM_P in '' '.' './' '././' 'mine.txt/..' './mine.txt' "$PWD" "$PWD/mine.txt" 'am-newdir' 'd2' 'd2/'; do
+  run -m "empty path" -- "$AM_P"
+  if ! { [ "$RC" = 1 ] && grep -qF 'declares the whole repo' "$SC_OUT" && [ -z "$(git diff --cached --name-only)" ]; }; then
+    AM_OK=0; echo "      path '$AM_P': rc=$RC staged: $(git diff --cached --name-only | tr '\n' ' ')"; sed 's/^/      /' "$SC_OUT" || true
+    git reset -q
+  fi
+done
+if [ "$AM_OK" = 1 ]; then
+  PASS=$((PASS+1)); echo "  PASS AP: an empty or '.' declared path is refused before anything is staged"
+else
+  FAIL=$((FAIL+1)); echo "  FAIL AP: an empty or '.' declared path staged the tree (above)"
+fi
+git checkout -q -- mine.txt theirs.txt d2; rm -rf am-untracked.txt am-newdir
+cd d2; echo sub >> a.md; run -m "from a subdir" -- a.md; cd "$T"
+if [ "$RC" = 1 ] && grep -qF 'run from the repo root' "$SC_OUT" && [ -z "$(git diff --cached --name-only)" ]; then
+  PASS=$((PASS+1)); echo "  PASS AP2: a run from a subdirectory is refused before anything is staged"
+else
+  FAIL=$((FAIL+1)); echo "  FAIL AP2: rc=$RC staged: $(git diff --cached --name-status | tr '\n\t' '  ')"; sed 's/^/      /' "$SC_OUT" || true; git reset -q
+fi
+git checkout -q -- d2
 # Arm AC (the moved-HEAD `git reset` branch): our add stages x[1].txt, a peer bare commit sweeps it and
 # then stages x1.txt. Gate 1 refuses; the reset of 'x[1].txt' must not also unstage the peer's x1.txt.
 # MUTATION: drop :(literal) from that reset -> this arm reds.
@@ -1415,6 +1477,21 @@ else
   FAIL=$((FAIL+1)); echo "  FAIL AL5: rc=$RC head=$(git log -1 --format=%s)"; sed 's/^/      /' "$SC_OUT" || true
 fi
 rm -rf "$AL5D"
+
+# Arm G4C (2026-11-13): when the parse CHECKER fails (rc 2) GATE 4 refuses
+# and says the checker failed, never that the staged bytes do not parse. A `node` stub first on PATH
+# exits 2 for the checker alone and hands every other call to the real node, so the tool under test is
+# this file, not a copy. MUTATION: restore the one-line `|| { … do not parse … }` form and this arm reds.
+G4D="$(cd "$(mktemp -d)" && pwd -P)"; G4_NODE="$(command -v node)"
+printf '#!/usr/bin/env bash\ncase "${1:-}" in *staged-parse-check.mjs) echo "staged-parse-check: stub instrument failure" >&2; exit 2;; esac\nexec "%s" "$@"\n' "$G4_NODE" > "$G4D/node"; chmod +x "$G4D/node"
+printf 'export const g4c = 1;\n' > g4c.ts; G4_H0="$(git rev-parse HEAD)"
+set +e; PATH="$G4D:$PATH" "$SELF" --add 1 -m "gate4 checker crash" -- g4c.ts >"$SC_OUT" 2>&1; RC=$?; set -e
+if [ "$RC" = 1 ] && grep -qF 'parse checker failed (rc 2' "$SC_OUT" && ! grep -qF 'bytes do not parse' "$SC_OUT" && [ "$(git rev-parse HEAD)" = "$G4_H0" ] && [ -z "$(git diff --cached --name-only)" ]; then
+  PASS=$((PASS+1)); echo "  PASS G4C: a crashed parse checker refuses as an unread gate, not as a parse error; nothing staged"
+else
+  FAIL=$((FAIL+1)); echo "  FAIL G4C: rc=$RC head=$(git log -1 --format=%s)"; sed 's/^/      /' "$SC_OUT" || true
+fi
+rm -rf "$G4D"; rm -f g4c.ts
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

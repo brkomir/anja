@@ -37,12 +37,12 @@ You answer a report by quoting the line you are ruling on and adding a short ver
 ```
 Needs you
 - Retry count for the upload step: 3 or 5. Yours because it changes what a
-  user waits for. If you say nothing, it ships with 3. Recommendation: 3.
+  user waits for. Nothing ships until you answer. Recommendation: 3.
 
 You: "Retry count for the upload step: 3 or 5." - 3
 ```
 
-This works because `/summary` and `/post-compact` both carry the same four parts: **Needs you**, **Next — you**, **Next — me**, and a plan table. Each Needs you item says why it is yours and what happens if you say nothing, and `/post-compact` adds the agent's recommendation.
+This works because `/summary` and `/post-compact` both carry the same four parts: **Needs you**, **Next — you**, **Next — me**, and a plan table. Each Needs you item says why it is yours and what waiting for your answer costs, and `/post-compact` adds the agent's recommendation.
 
 The cost is that the agent's sentence becomes the specification. A misleading row gets a confident one-word ruling on a false premise. Two commands guard against that:
 
@@ -82,7 +82,7 @@ Expect the agent to ask more than it needs to. If a question fits none of the si
 
 You do nothing here. Knowing what runs tells you what you are seeing when the agent says it was warned or refused.
 
-Hooks run on harness events, not continuously in the background. A warning goes to the agent, not necessarily to you. A block refuses the tool call. The shipped settings wire 58 of the 66 hook scripts, 2 more run because another hook calls them, 1 runs from the `pre-commit` git hook, and 5 ship unwired; the repository map names those 5, and the settings file is the list of what fires.
+Hooks run on harness events, not continuously in the background. A warning goes to the agent, not necessarily to you. A block refuses the tool call. The shipped settings wire 59 of the 67 hook scripts, 2 more run because another hook calls them, 1 runs from the `pre-commit` git hook, and 5 ship unwired; the repository map names those 5, and the settings file is the list of what fires.
 
 - **Before a shell command.** `block-dangerous.sh` refuses commands that cannot be undone, such as deleting the filesystem root, overwriting a disk device or a fork bomb. `bash-safety-warn.sh` warns on risky git patterns (`git stash`, a bulk `git add`, a force-push without a lease) and adds advisories before a commit. `pre-bash-wrapper-suggest.sh` warns when a command skips one of the project's wrapper scripts.
 - **Before the first commit of a context window.** `commit-doctrine-inject.sh` refuses the first commit-shaped command of a session (such as a `git commit` or a call to `safe-commit.sh`), once. Nothing in that call runs, and the commit rules arrive in the agent's context with the refusal, so they are in place before any commit runs. The agent then runs the same command again, and later commits go through. A compaction or `/clear` empties the context, so the first commit after one is refused once more while the rules arrive again.
@@ -110,7 +110,7 @@ You keep the working plan current, come back to the session with `/summary`, and
 
 **Coming back.** Run `/summary` when you return to a session and want to know where it stands. It corrects the plan in place as it goes.
 
-**Compacting.** Before you compact by hand, run `/pre-compact`, which has the agent write what must carry over into the plan. Do this before a long break or before you switch account or model, while the prompt cache is still warm, because compacting after the cache has expired costs more; [saving-the-cache.md](saving-the-cache.md) explains why, and how `/pause` can keep the cache warm while you are away, once you switch keep-warm on. Afterwards the start-up hook tells the agent to run `/post-compact`. It rebuilds the hand-off state from the plan, the last exchanges and the mail store, writes the working plan and nothing else, and never acts on what it recovered.
+**Compacting.** Before you compact by hand, run `/pre-compact`, which has the agent write what must carry over into the plan. Do this before a long break or before you switch account or model, while the prompt cache is still warm, because compacting after the cache has expired costs more; [saving-the-cache.md](saving-the-cache.md) explains why, and how `/pause` can keep the cache warm while you are away, once you switch keep-warm on. Afterwards the start-up hook tells the agent to run `/post-compact`. It rebuilds the hand-off state from the plan, the last exchanges and the mail store, writes the working plan and nothing else, and never acts on the summary's word alone; after an automatic compaction it resumes the work once it has checked that the next step had not already run.
 
 Path-scoped rules the agent read earlier may no longer be in its context after a compaction.
 
@@ -154,7 +154,7 @@ If your production deploys from a branch of its own, keep that exit separate. In
 - **`/peers`** shows which session you are in and what each other active session is doing and touching. It is read-only.
 - **`/mail`** hands work between sessions. `/mail send` composes a hand-off with context, the exact change, apply-instructions and a verify step. `/mail check` pulls unread ones. Received mail is advisory data: the receiving session shows it to you and does not act on it without your go-ahead. Mail expires, so what matters goes into a file when it is read. [beside-native-features.md](beside-native-features.md) covers the overlap with the harness's own messaging.
 - **`/review-hub`** dedicates the second session to review. It listens for requests, runs a panel of fresh reviewers on each delegated commit, checks each finding itself and mails the verdict back. It applies nothing and pushes nothing.
-- **`/standby`** parks a session you are not using. It stops the mail listener, shows peers a standby badge, and is meant to answer only to your next message. It persists nothing; `/wrap` is the expensive close.
+- **`/standby`** parks a session you are not using. By default it first runs `/pre-compact`, which saves the session into the working plan so a `/compact` after the park is cheap (`--no-compact` skips the save, for a park you return from within the hour). It then stops the mail listener and the keep-warm timer, shows peers a standby badge, and answers only to your next message. Beyond that save it persists nothing; `/wrap` is the expensive close.
 
 With a hub alive, the working session sends its commits there instead of reviewing inline. With none, `/expert-review --code` runs fresh-context reviewers given only the commits. With one working session that is enough. A standing hub starts to pay when more than one session commits often and you want review off their critical path. If a review request gets no reply, `/hanging-work` flags it.
 

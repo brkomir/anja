@@ -21,7 +21,7 @@ same usage). Synthetic and API-error lines carry no usage and are skipped. Token
 come from BYTES divide by --bytes-per-token (default 4) and are FLOORS: a main session's first
 request measures ~183k tokens for ~456 KB of delivered text (2.5 B/token on this markdown).
 Cost weights use the Claude prompt-caching multipliers: 1h write 2x, 5m write 1.25x, read
-0.025x (Fable) / 0.1x (Opus 5) of base input — pass --read-mult to change the read side.
+0.025x (Fable 5.2) / 0.05x (Opus 5.5, Sonnet 5.5) / 0.1x (Opus 5) of base input — pass --read-mult to change the read side.
 
 Written 2026-09-23 from the cache-write investigation; numbers from the
 first run are in the trap-dedupe commit.

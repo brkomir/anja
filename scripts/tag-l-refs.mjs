@@ -77,7 +77,8 @@ function walkMd(dir, out = []) {
     const p = join(dir, entry);
     let st;
     try { st = statSync(p); } catch { continue; }
-    if (st.isDirectory()) walkMd(p, out);
+    // Never walk (or, under --apply, WRITE into) the helper worktrees under `.claude/worktrees/` - other seats' trees.
+    if (st.isDirectory()) { if (p !== join(ROOT, "worktrees")) walkMd(p, out); }
     else if (entry.endsWith(".md")) out.push(p);
   }
   return out;

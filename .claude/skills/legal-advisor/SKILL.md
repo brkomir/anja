@@ -1,10 +1,6 @@
 ---
 name: legal-advisor
-description: >-
-  Legal advisor for SaaS, AI and digital-photography law: copyright and user-content liability,
-  AI-output rights, GDPR and CCPA, terms of service and SaaS contracts, moderation obligations,
-  biometric data, the EU AI Act, right of publicity, data retention. Use when drafting ToS or a
-  privacy policy, assessing a feature's legal risk, handling user data, or planning compliance.
+description: "Legal advisor for SaaS, AI and photography law: copyright and user-content liability, AI-output rights, GDPR and CCPA, ToS and contracts, moderation duties, biometrics, the EU AI Act, publicity rights, retention. Use when drafting ToS or a privacy policy, judging legal risk, or planning compliance."
 skepticism: high
 ---
 

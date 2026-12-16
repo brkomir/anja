@@ -1,5 +1,6 @@
 ---
 name: backlog
+anja: writes
 description: Show + maintain the ranked feature/improvement queue in BACKLOG.md. Use when the user asks "what should I build next?", when promoting an idea into a ranked tier, or when refining priority on an existing one. (Unranked idea CAPTURE lives in /ideas → IDEAS.md; promotion happens here.)
 ---
 
@@ -53,6 +54,7 @@ Working on an entry this session? Add `- #N — <live-table row>` under the plan
 
 1. Read `BACKLOG.md`
 2. Count items per tier (P0, P1, P2, Archive) — Ideas counts come from `IDEAS.md` (one line, via `/ideas` conventions)
+2a. Before rendering an entry's status, trigger or effort, read the whole entry, to the next entry heading, and use its newest dated note wherever it sits: rulings and progress notes are appended at the bottom, `/backlog maintain` truth-ups (`> 🔎 **Truth-up <date>`) usually sit just under the heading, a field can be amended in place, and the last line is often the oldest (`filed:`), so a `Trigger:` or status line can be superseded above or below it (a stale Trigger line was rendered this way on 2026-11-06).
 3. Render condensed view:
    ```
    # BACKLOG status — {date}
@@ -106,7 +108,7 @@ batch promotion (BACKLOG.md's founder-gate) and the evidence-backed status flips
 2. **Fan out READ-ONLY triage agents** (`Explore`, background, Opus; explicit "no Edit/Write/git" ⛔ **`Explore`, NOT `general-purpose`: a read-only fan-out runs as Explore.** Explore is read-only and skips CLAUDE.md and the rules corpus at launch, so a slice seat starts ~114k tokens lighter; a `general-purpose` seat pays the whole resident set to do a read-only sweep. Because it holds NO always-loaded doctrine, PASTE into each brief the rules it actually needs rather than naming them by pointer — the corpus fence, the owner-speech-shapes row, and the `2>/dev/null`/`grep -c` false-zero rule (the pattern `wrap/SKILL.md` Step 1b-DEEP already uses). Re-pointed 2026-09-04: the rule covers the whole CLASS and only one site had been wired, which a review lens caught.
    in the brief). Each classifies every OPEN `- [ ]` item in its range into exactly one bucket:
    - `CONFIRMED-DONE` — deliverable verifiably exists NOW; evidence MANDATORY per item (file:line or
-     commit SHA via code-grep / `git log --all --grep`). No evidence → not this bucket.
+     commit SHA via a code grep read at a ref, `git grep -F <token> HEAD` or `git show HEAD:<file>`, never the working tree / `git log --all --grep`). No evidence → not this bucket.
    - `OBSOLETE` — premise rotted (dup of a richer row / superseded-by-shipped / decision-reversed /
      target removed), citing the superseding evidence or the canonical surviving row.
    - `PROMOTE-TO-BACKLOG` — a FEATURE BUILD (todo.txt's domain is ops/bugs/monitoring/legal/process;
@@ -179,6 +181,9 @@ batch promotion (BACKLOG.md's founder-gate) and the evidence-backed status flips
    - ⛔ **A sentence that says how the product works TODAY carries a `ran:` source** — the command run, or the file and symbol read, in THIS sweep. It binds every sentence the sweep writes (a closing line, an annotation, a promoted BACKLOG entry), and a sentence with no `ran:` does not go in. A todo row's description of the code is a record ABOUT the thing, never the thing: the 2026-10-03 sweep promoted a row into an entry carrying "a yes/no from the histogram", where the code is a four-way judgment the model makes itself; it was retracted and fixed the same day.
    - Dead blockers / fired triggers found en route: annotate the row (UNBLOCKED / NARROWED / NOTE),
      don't silently leave a false `Blocked on:` standing.
+   - Every annotation goes inside its row: before the next `- [` line or the next heading (a line
+     starting `#`), whichever comes first, never after a heading the row runs into (the same clause
+     as `/todo` step 6).
 4b. **Pre-commit checks — five, run before the commit, each against the thing it names.** A closing line is a claim about the thing it names. On 2026-10-03 one sweep commit and the maintain commit before it carried five closure errors of this one family; a review found four and a later pass found the fifth.
    1. **Done-when, leg by leg.** For every row being closed, read its `done-when` and name each leg met. One unmet leg ⇒ annotate and keep the box open.
    2. **What production serves is read at `origin/main`.** A closing line that says what users or production get is checked after a fetch (`git merge-base --is-ancestor <sha> origin/main`), never at HEAD on `dev`.

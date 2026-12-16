@@ -7,7 +7,7 @@ cold, rather than re-seated fresh is untouched: this hook makes a cold resume a 
 WHY. A helper's prompt cache lives 5 minutes (code.claude.com/docs/en/prompt-caching.md: sub-agents get the
 five-minute TTL even on a subscription) and its timer resets only on a model call, so a message that lands after
 the helper went idle makes its next call re-read its whole context at the cache-WRITE price, 1.25x base, where a
-message delivered while it still runs rides the next tool round at the READ price, 0.1x. Measured 2026-10-19 over
+message delivered while it still runs rides the next tool round at the READ price, 0.05x on Opus 5.5 (0.025x on Fable 5.2). Measured 2026-10-19 over
 7 days of this repo's sub-agent transcripts (1,494 agents): of 42 real mid-run cache rewrites (~10.4M tokens), 20 were a message
 to a helper idle 8-124 minutes (5.27M tokens; 14 of them the 2026-10-12 limit-recovery resumes, 6 incidental
 follow-ups incl. a 433k resume of a FINISHED builder for a command replay the sender could have run itself).
@@ -22,7 +22,7 @@ WHAT IT DECIDES (fail OPEN on anything it cannot read; it never refuses a send i
     in the tail -> allow (unpriceable, so never refused)
   - the helper is idle longer than COLD_AFTER_S and the message carries RESUME-OK -> allow, logged as deliberate
   - otherwise -> deny, printing the idle age, the helper's context size (from its last usage record) and the
-    re-read cost at 1.25x against a read at 0.1x, and the three ways out (do it yourself / a fresh small seat /
+    re-read cost at 1.25x against a read at 0.05x (Opus 5.5), and the three ways out (do it yourself / a fresh small seat /
     add RESUME-OK).
 COLD_AFTER_S is 240 (4 minutes): the 5-minute window less the time a queued message takes to be delivered and
 the next call to start. The helper's transcript is <this session's transcript dir>/subagents/agent-<id>.jsonl,
@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 COLD_AFTER_S = 240
 TAIL_BYTES = 262144
 MARKER = "RESUME-OK"
-WRITE_X, READ_X = 1.25, 0.1
+WRITE_X, READ_X = 1.25, 0.05
 
 
 def main():
@@ -80,7 +80,7 @@ def main():
         f"message would make it re-read its whole context of about {ctx:,} tokens at the cache-write price "
         f"(~{int(ctx*WRITE_X):,} input-equivalent tokens) where a message delivered while it ran would have cost a read "
         f"(~{int(ctx*READ_X):,}). Three ways out, in order: do the follow-up yourself or in a fresh small seat briefed from the "
-        f"helper's hand-back (a fresh seat starts near 62k tokens for an expert type, 85k for general-purpose and 20k for "
+        f"helper's hand-back (a fresh seat starts near 63k tokens for an expert or general-purpose type and 19k for "
         f"Explore before it reads anything, so it is cheaper only when this context is well above that); send what you need WHILE a helper runs "
         f"next time; or, if the resume is worth {int(ctx*WRITE_X):,} tokens, re-send this exact message with the word "
         f"{MARKER} in it, which allows it and logs it as deliberate. A helper that DIED (a usage limit, a logout, an API "

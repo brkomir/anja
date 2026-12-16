@@ -387,34 +387,31 @@ def lifecycle_status(sid):
 
 
 def listener_live(sid):
-    """True when the peer's inbound-mail listener PROCESS is running: its pid file
-    (`STATE_DIR/mail-listen-<sid8>.pid`, written by `mail-listen` at arm time) names a live
-    pid. A missing file, an unparseable pid and a dead pid all read NOT live — the same
-    instrument session-start.sh and /post-compact Step 5 use (`kill -0 $(cat <pid file>)`), so a
-    stale pid file left by a killed Monitor reads dead, as it should. A pid we may not signal
-    (PermissionError) is a live process that is not ours, so it reads live.
+    """True when the peer's inbound-mail listener PROCESS is running. The read is
+    `session_status.listener_alive` — the ONE copy (this file,
+    review-queue.py and keep-warm-gate.py each carried their own, and the three disagreed on a pid
+    we may not signal): the pid file, kill -0 PLUS the `ps -o command=` mail-listen check, so a
+    stale file, a recycled pid and an out-of-range pid all read NOT live, and a ps that cannot run
+    reads live.
 
     Consumer: mail-send's recipient notice (2026-11-08). The idle stop is a standing rule
     (a quiet seat owed nothing stops listening and only the owner's next message wakes it), so a mail
     routed to such a seat sits unread and nobody is told. The sender is the one place that can
     see it at send time: on 2026-10-30 a relayed build request sat unread about
     2.5 h behind a stopped listener and it was found only by noticing."""
+    return session_status.listener_alive(STATE_DIR, sid)
+
+
+def listener_arm_age_s(sid):
+    """Seconds since the peer's listener last armed (its pid file's mtime, rewritten at every arm),
+    or None when there is no pid file. Read by mail-send's not-listening notice so a sender can tell
+    a 30-minute watch that just expired (a seat owed mail re-arms within a minute or two) from an idle
+    stop hours ago."""
     s = (sid or '').lower()[:8]
-    p = os.path.join(STATE_DIR, f'mail-listen-{s}.pid')
     try:
-        with open(p, encoding='utf-8') as f:
-            pid = int(f.read().strip().split()[0])
-    except (OSError, ValueError, IndexError):
-        return False
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+        return max(0.0, time.time() - os.path.getmtime(os.path.join(STATE_DIR, f'mail-listen-{s}.pid')))
+    except OSError:
+        return None
 
 
 def own_session_path():
@@ -2162,27 +2159,40 @@ def cmd_mail_send(args):
     # Dead-letter surface: mail to a TERMINATED session sits unread until the 72h
     # prune — warn instead of silently succeeding. WRAPPED is still a live recipient
     # (re-surfaces on resume); only EXITED is terminal.
-    _to_status = lifecycle_status(to) if to != 'all' else ''
-    if _to_status == 'EXITED':
-        sent += (f'\n⚠ recipient `{to}` has EXITED (terminal) — it will receive this only if it '
-                 f'reopens; otherwise it prunes unread in {MAIL_UNREAD_TTL_HOURS}h.')
-    elif _to_status == 'STANDBY':
-        # /standby (2026-09-23): the seat is alive but its listener is DISARMED on the owner's
-        # order, so nothing surfaces this until the owner resumes it. Delivery is fine; readership is
-        # not imminent — say so, since the ack alone reads as "they will see it".
-        sent += (f'\n⏸ recipient `{to}` is in STANDBY (owner-parked, listener disarmed) — it reads '
-                 f'this only when the owner resumes it; expect no reply on its own. mail-prune holds '
-                 f'direct mail to a parked seat past the {MAIL_UNREAD_TTL_HOURS}h TTL; a broadcast '
-                 f'is NOT held.')
-    elif to != 'all' and not listener_live(to):
-        # Not parked, not exited, but nobody is listening: idle stop or a
-        # dead watch. Delivery is fine; readership waits on the owner's next message to that seat, and
-        # only the sender knows at send time (2026-10-30: routed work sat unread ~2.5 h this
-        # way). A sender that needs the reply carries this line into its own readout, so the owner knows whom to poke.
-        sent += (f"\n⏸ recipient `{to}` is not listening (no live mail-listen process: its idle rule "
-                 f"stopped it, or the watch died) — it reads this at the owner's next message to it or "
-                 f"at its next start; expect no reply on its own. If this needs reading soon, say so in "
-                 f"your readout so the owner knows which session to poke.")
+    # The whole recipient-state advisory is FENCED: the mail is already in the store, so nothing below
+    # may change the send's rc (an out-of-range pid in a pid file raised
+    # after the send landed, rc 1, and a sender reading rc 1 would have resent the same mail).
+    try:
+        _to_status = lifecycle_status(to) if to != 'all' else ''
+        if _to_status == 'EXITED':
+            sent += (f'\n⚠ recipient `{to}` has EXITED (terminal) — it will receive this only if it '
+                     f'reopens; otherwise it prunes unread in {MAIL_UNREAD_TTL_HOURS}h.')
+        elif _to_status == 'STANDBY':
+            # /standby (2026-09-23): the seat is alive but its listener is DISARMED on the owner's
+            # order, so nothing surfaces this until the owner resumes it. Delivery is fine; readership is
+            # not imminent — say so, since the ack alone reads as "they will see it".
+            sent += (f'\n⏸ recipient `{to}` is in STANDBY (owner-parked, listener disarmed) — it reads '
+                     f'this only when the owner resumes it; expect no reply on its own. mail-prune holds '
+                     f'direct mail to a parked seat past the {MAIL_UNREAD_TTL_HOURS}h TTL; a broadcast '
+                     f'is NOT held.')
+        elif to != 'all' and not listener_live(to):
+            # Not parked, not exited, but nobody is listening: idle stop, a
+            # dead watch, /pre-compact's default disarm, or the normal gap after a 30-minute watch ends
+            # (measured 2026-11-08: 5 s or less for three seats, 86-91 s for one). Delivery is fine;
+            # readership waits on the re-arm or on the owner's next message to that seat, and only the
+            # sender knows at send time (2026-10-30: routed work sat unread ~2.5 h this way).
+            # The arm age tells the two apart. A sender that needs the reply carries this line into its
+            # own readout, so the owner knows whom to poke.
+            _age = listener_arm_age_s(to)
+            _armed = 'no listener pid file' if _age is None else f'last armed {int(_age // 60)} min ago'
+            sent += (f"\n⏸ recipient `{to}` is not listening ({_armed}; no live mail-listen process: its idle "
+                     f"rule stopped it, the watch died, /pre-compact took it down for a compaction (the recovery "
+                     f"after it re-arms it), or its 30-minute watch just ended and it has not "
+                     f"re-armed yet, which a seat owed mail does within a minute or two and then surfaces this) — "
+                     f"otherwise it reads this at the owner's next message to it or at its next start. If this "
+                     f"needs reading soon, say so in your readout so the owner knows which session to poke.")
+    except Exception as _adv_err:  # noqa: BLE001 — an advisory must never fail a send that landed
+        sent += f'\n(recipient-state advisory skipped: {type(_adv_err).__name__})'
     print(sent)
     return 0
 

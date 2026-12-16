@@ -1,0 +1,14 @@
+# Grafts `git blame -S` reads when scripts/defer-trigger-scan.py dates todo.txt lines.
+# One "<child> <parent>" per line, both full 40-hex shas; `#` starts a comment. Blame then treats
+# <child>'s parent as <parent>, skipping every commit between them for todo.txt dating only.
+#
+# ⚠️ git SILENTLY IGNORES a graft it cannot resolve (rc 0, no effect), so the scanner's
+# --self-test checks each line's shape and ancestry and pins the effect on one restored line.
+#
+# Why grafts and not --ignore-revs-file: when one commit cuts most of todo.txt and a later commit
+# puts the lines back byte-for-byte, ignore-revs maps lines through the ignored commit's diff, which
+# passes the whole file through a few lines, so git guesses and blames restored lines to commits
+# that never held them. A graft from the restore to the commit before the cut makes every restored
+# line blame exactly as it did before the cut.
+#
+# This copy carries no graft line: add one only when your own history has such a cut and restore.

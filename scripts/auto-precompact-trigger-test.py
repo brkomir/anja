@@ -51,6 +51,7 @@ def run(state, transcript, event='PostToolUse', extra=None, env_extra=None, raw=
                CLAUDE_PROJECT_DIR=state)  # the fleet relay reads <root>/.claude/logs: keep it off the real log
     env.pop('SKIP_AUTO_PRECOMPACT', None)
     env.pop('AUTO_PRECOMPACT_HEADROOM', None)
+    env.pop('CONTEXT_SHOWN_WINDOW', None)        # the default 1,000,000 shown window unless an arm sets it
     env.update(env_extra or {})
     r = subprocess.run([sys.executable, HOOK], input=raw if raw is not None else json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=30)
@@ -110,7 +111,20 @@ def main():
         check('FIRE: event name echoed', ctx.get('hookEventName') == 'PostToolUse', ctx)
         check('FIRE: directive names /pre-compact --keep-listening and the numbers',
               '/pre-compact --keep-listening ' in ctx.get('additionalContext', '') and '707,000' in ctx.get('additionalContext', '')
-              and '20,000 left' in ctx.get('additionalContext', ''), ctx.get('additionalContext'))
+              and '293,000 left' in ctx.get('additionalContext', '')
+              and 'of 1,000,000 tokens' in ctx.get('additionalContext', ''), ctx.get('additionalContext'))
+        check('FIRE: the real compaction point and the real tokens left never reach the model',
+              '727,000' not in ctx.get('additionalContext', '') and '20,000 left' not in ctx.get('additionalContext', ''),
+              ctx.get('additionalContext'))
+        check('FIRE: directive says carry on in the same turn and not raise the compaction unprompted',
+              'CARRY ON WITH THE WORK IN THIS SAME TURN' in ctx.get('additionalContext', '')
+              and 'do not raise the save with him (answer him if he asks)' in ctx.get('additionalContext', '')
+              and 'routine save point, not a warning' in ctx.get('additionalContext', ''), ctx.get('additionalContext'))
+        check('FIRE: directive says the next tool call after the save is the work itself, never a "next I will" end',
+              'the NEXT tool call in this turn is the next step of the work itself' in ctx.get('additionalContext', '')
+              and 'remaining context' not in ctx.get('additionalContext', '')
+              and 'its plan check included' in ctx.get('additionalContext', ''),
+              ctx.get('additionalContext'))
         check('FIRE: crossing marker written', fired(state))
         log = open(os.path.join(state, 'fires.jsonl')).read().splitlines()
         check('FIRE: one log row', len(log) == 1 and json.loads(log[0]).get('left') == 20_000, log)
@@ -118,6 +132,43 @@ def main():
         # 4. once per crossing
         rc, out = run(state, tx)
         check('ONCE: second call in the same crossing -> silent', rc == 0 and out == '', out)
+        rc, out = run(state, tx, event='UserPromptSubmit', extra={'prompt': 'and the run?'})
+        d = docs(out)
+        rem = (d[0] or {}).get('hookSpecificOutput', {}).get('additionalContext', '') if len(d) == 1 and d[0] else ''
+        check('WINDOW: an owner prompt inside the same crossing -> one short reminder document, no /pre-compact re-ask',
+              rc == 0 and 'still inside this crossing (293,000 left)' in rem
+              and 'start the next step of the work in this same turn' in rem
+              and '/pre-compact' not in rem, out)
+        log = open(os.path.join(state, 'fires.jsonl')).read().splitlines()
+        check('WINDOW: the reminder writes no log row (one row per crossing)', len(log) == 1, log)
+        rc, out = run(state, tx, event='UserPromptSubmit', extra={'prompt': '/pause'})
+        check('WINDOW: a typed slash command (/pause) carries its own steps -> no reminder', rc == 0 and out == '', out)
+        pend = os.path.join(state, f'post-compact-pending-{SID}')
+        open(pend, 'w').close()                 # PreCompact fired early, no compaction yet (2026-12-10)
+        rc, out = run(state, tx, event='UserPromptSubmit', extra={'prompt': 'and the run?'})
+        d = docs(out)
+        rem = (d[0] or {}).get('hookSpecificOutput', {}).get('additionalContext', '') if len(d) == 1 and d[0] else ''
+        check('WINDOW: the pending marker alone (PreCompact fired, nothing landed) does not silence the reminder',
+              rc == 0 and 'still inside this crossing' in rem, out)
+        os.remove(pend)
+        with open(tx, 'a') as f:                # records that only MENTION a boundary: a string, a nested object
+            f.write(json.dumps({'type': 'user', 'message': {'content': 'the "compact_boundary" record'}}) + '\n')
+            f.write(json.dumps({'type': 'attachment', 'attachment': {'type': 'system', 'subtype': 'compact_boundary'}}) + '\n')
+        rc, out = run(state, tx, event='UserPromptSubmit', extra={'prompt': 'and the run?'})
+        d = docs(out)
+        rem = (d[0] or {}).get('hookSpecificOutput', {}).get('additionalContext', '') if len(d) == 1 and d[0] else ''
+        check('WINDOW: a record that only mentions compact_boundary is not a boundary -> the reminder still comes',
+              rc == 0 and 'still inside this crossing' in rem, out)
+        with open(tx, 'a') as f:                # the compaction lands: a boundary after the newest reading
+            f.write(json.dumps({'type': 'system', 'subtype': 'compact_boundary'}) + '\n')
+            f.write(json.dumps({'type': 'user', 'isCompactSummary': True, 'message': {'content': 'summary'}}) + '\n')
+        rc, out = run(state, tx, event='UserPromptSubmit', extra={'prompt': 'and the run?'})
+        check('WINDOW: a compaction already landed (a boundary after the reading) -> silent', rc == 0 and out == '', out)
+        with open(tx, 'a') as f:                # a sub-agent's reply after the boundary is not this session's reading
+            f.write(json.dumps(assistant(near, sidechain=True)) + '\n')
+        rc, out = run(state, tx, event='UserPromptSubmit', extra={'prompt': 'and the run?'})
+        check('WINDOW: a sidechain reply after the boundary is not a reading -> still silent', rc == 0 and out == '', out)
+        check('WINDOW: the crossing marker is still there for the re-arm to remove', fired(state))
 
         # 5. a compaction lands (context drops) -> re-armed, then the next crossing fires again
         write_transcript(tx, [assistant(60_000)])
@@ -143,8 +194,20 @@ def main():
         # 7. past the compaction point still fires (a precomputed compaction may not have landed yet)
         write_transcript(tx, [assistant(THRESHOLD + 2_000)])
         rc, out = run(state, tx)
-        check('PAST: beyond the point -> fires, left shown as 0', len(docs(out)) == 1 and ' 0 left' in out, out)
+        check('PAST: beyond the point -> fires, left shown against the shown window', len(docs(out)) == 1
+              and '271,000 left' in out, out)
         os.remove(os.path.join(state, f'auto-precompact-fired-{SID8}'))
+        rc, out = run(state, tx, env_extra={'CONTEXT_SHOWN_WINDOW': '0'})
+        check('REAL: CONTEXT_SHOWN_WINDOW=0 shows the real point, left shown as 0', len(docs(out)) == 1
+              and '(0 left)' in out and 'of 727,000 tokens' in out, out)
+        os.remove(os.path.join(state, f'auto-precompact-fired-{SID8}'))
+        # The parse rule post-compact-pending-check.sh copies: a value below the real point shows the real point;
+        # anything but plain digits (garbage, a sign, a space, an underscore) is the default.
+        for val, want in (('500000', 'of 727,000 tokens'), ('abc', 'of 1,000,000 tokens'), ('-5', 'of 1,000,000 tokens'),
+                          (' 500000', 'of 1,000,000 tokens'), ('2_000_000', 'of 1,000,000 tokens')):
+            rc, out = run(state, tx, env_extra={'CONTEXT_SHOWN_WINDOW': val})
+            check(f'PARSE: CONTEXT_SHOWN_WINDOW={val!r} -> {want}', len(docs(out)) == 1 and want in out, out)
+            os.remove(os.path.join(state, f'auto-precompact-fired-{SID8}'))
 
         # 8. a dispatched sub-agent never fires
         write_transcript(tx, [assistant(near)])
@@ -223,6 +286,8 @@ def main():
         statusline(state, context=near)
         rc, out = run(state, os.path.join(tmp, 'missing.jsonl'))
         check('NO TRANSCRIPT: falls back to a fresh status-line reading', len(docs(out)) == 1, out)
+        rc, out = run(state, os.path.join(tmp, 'missing.jsonl'), event='UserPromptSubmit', extra={'prompt': 'and the run?'})
+        check('WINDOW: no transcript, so no telling whether a compaction landed -> no reminder', rc == 0 and out == '', out)
         os.remove(os.path.join(state, f'auto-precompact-fired-{SID8}'))
 
         # 16. the headroom override

@@ -32,6 +32,17 @@
 # rewrites a week to stop 8 misses. Re-measure after a week of this text: rerun the scan; if the
 # long-call class persists at its rate, a deny keyed on the wait-loop shape (34 of the 512) is next.
 #
+# 2026-12-14: a per-helper KEEP-WARM timer, a BACKGROUND rule for every long
+# call, and "do not stop while your own job runs". Measured over 7 days before it (all sessions, 52 helper
+# rewrites): 15 after the helper sat idle 5+ min, 11 of them woken by their OWN background job's notice — the
+# class the timer reaches. Tested on a general-purpose helper the same day: a background `sleep` ending the turn wakes the helper; a wake 229.9 s after the
+# previous request's start read 128,537 cached tokens (write 398), one at 319.9 s rewrote 124,034. So the timer is
+# 240 s. One wake cycle is 2 requests (the wake, and the turn end after the timer call), about 0.1x the context
+# on Opus against the 1.2x a rewrite adds over a read: about 12 cycles break even (about 24 on Fable 5.2), so the cap of 10 sits under it (ski-rental: past the cap a
+# wait costs at most ~1.8x what no timer would). The foreground poll loop this text carried until then is replaced:
+# long calls go to the background. NOT reached: a rewrite inside one reply longer than 5 min
+# (27 of the 52) — no request can be sent mid-reply — nor compaction or an account switch.
+#
 # Contract: exactly ONE JSON document on stdout (the harness discards a hook's stdout wholesale unless it
 # is one document — bash-environment.md); exit 0 always (a SubagentStart hook cannot and must not stop
 # a dispatch). Escape: SKIP_SUBAGENT_CACHE_WINDOW_INJECT=1. Fires: .claude/logs/subagent-cache-window-inject.jsonl
@@ -43,7 +54,7 @@ ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
 LOG="$ROOT/.claude/logs/subagent-cache-window-inject.jsonl"
 
 read -r -d '' TEXT <<'TXT' || true
-CACHE WINDOW — read before your first tool call. Your prompt cache lives 5 minutes and is renewed only by a model call; a longer gap makes your next call rewrite your whole context at about 12 times the price of a read. So never give a foreground Bash call a timeout above 180000 (3 minutes); this overrides bash-environment.md's timeout: 300000 / 600000, which is sized for the main session's 1-hour cache. Start longer work with run_in_background: true and keep working. A call that reaches its timeout moves to the background and keeps running: read its output, never re-run it. To wait on a job that ends within about 30 minutes, check it in calls of timeout 180000 at most (a bounded loop: for i in $(seq 17); do [ -e <file> ] && break; sleep 10; done; a command that starts with a long sleep is refused), although the background notice says not to poll: each check costs a twelfth of a rewrite. For a longer job, stop calling tools and let its completion notice wake you: one rewrite is cheaper than that many checks.
+CACHE WINDOW — read before your first tool call. Your prompt cache lives 5 minutes from the START of your last model call and only a model call renews it; a longer gap makes your next call rewrite your whole context at 25 to 50 times the price of a read (25 on Opus 5.5, 50 on Fable 5.2). BACKGROUND: run anything that may take over a minute with run_in_background: true, never as a blocking foreground call, and keep working. No foreground Bash call gets a timeout above 180000 (3 minutes); this overrides bash-environment.md's timeout: 300000 / 600000, sized for the main session's 1-hour cache. A call that reaches its timeout moves to the background and keeps running: read its output, never re-run it. KEEP WARM: when only waiting on your own job is left, do not stop and do not hand back. Start a keep-warm timer, a Bash call with run_in_background: true running `echo $$; exec sleep 240` (no &), then end your turn: its notice wakes you inside the window and your next call reads the cache; the notice's "do not ... sleep while waiting" does not apply to it. Woken by the timer before your job's notice, start the next timer and end your turn again. CAP: 10 timers per wait (about 40 minutes); after the 10th start none and let the job's own notice wake you, as more wakes can then cost more than the rewrite they save. Before you hand back, stop every live timer (no notice yet): in a Bash call of its own, kill the pid on the first line of its output file (the path its Bash result named).
 TXT
 
 python3 -I - "$TEXT" "$INPUT" "$LOG" <<'PY'

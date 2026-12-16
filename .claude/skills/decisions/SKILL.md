@@ -1,6 +1,7 @@
 ---
 name: decisions
-description: Record or manage entries in DECISIONS.md at repo root — the project's human-readable decisions log. Use after shipping a bundle of changes (capture what/why), when you say "we already decided this" and want to prevent re-litigation, when parking a decision for later (add to Open with trigger), or at end of a significant session to sweep for undocumented calls. Distinct from /session-memory (which writes to the project memory and each skill's memory file) — DECISIONS.md is the human-readable owner-scannable companion at repo root.
+anja: writes
+description: "Record or manage entries in DECISIONS.md, the repo-root log of significant product, pricing, vendor and strategy decisions, written for the owner to scan. Use after shipping changes that made such a call (not routine fixes or refactors), when someone says \"we already decided this\" and the call should stop being re-argued, when parking a decision with the condition that would reopen it (the file's Open section), when a past decision is reversed, or at the end of a significant session to sweep for undocumented calls. Distinct from /session-memory, which writes the per-feature technical memory that later agent sessions load."
 ---
 
 # /decisions — Decisions Log

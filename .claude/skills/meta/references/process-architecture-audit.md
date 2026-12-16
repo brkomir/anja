@@ -103,7 +103,7 @@ Cause-fix for the recurring `.claude/docs/architecture.md` staleness pattern. Sy
 
 **Auto-fix rule:** Tier 1 ≤5-LOC mechanical edits (count corrections, stale L#-fix-to-current, maxL/date currency, last-reviewed date bump) execute inline same-commit. Tier 2 surfaces as proposals with proposed diff. Tier 3 surfaces as observations for owner review.
 
-**Skip rule:** If no findings across all 3 tiers, output one-line `Architecture doc clean — no drift since {last-reviewed}.` + bump `last-reviewed` to today. Don't generate empty work.
+**Skip rule:** If no findings across all 3 tiers, output one-line `Architecture doc clean — no drift since {last-reviewed}.` and leave `last-reviewed` as it is (Step 10 and the anti-scope: only an applied fix moves it; this line said "bump `last-reviewed` to today" until 2026-11-09, contradicting both). Don't generate empty work.
 
 **Strict mode (`--strict`):** Tier 1 findings → exit non-zero. Use case: a pre-merge CI step or a `/wrap` integration that fails if doc drift accumulates without fix. Not yet wired — when wired, gate behind 5 clean default-mode runs first per the warn-mode-before-block-mode discipline.
 

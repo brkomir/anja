@@ -1,6 +1,6 @@
 ---
 name: saas-engineer
-description: "Senior SaaS engineer: full-stack architecture, deployment, security, database design, performance, monitoring, billing integration, production operations. Use when making an infrastructure decision, deploying, configuring hosting or CI/CD, designing a schema, hardening security, integrating Paddle, managing environments, debugging production, or preparing a launch."
+description: "Senior SaaS engineer: full-stack architecture, deployment, security, database design, performance, monitoring, billing, production ops. Use for infrastructure decisions, deploys, hosting or CI/CD, schema design, hardening, Paddle integration, environments, production debugging, or launch prep."
 tools: Read, Write, Edit, Glob, Grep, Bash, WebFetch, WebSearch
 model: inherit
 ---

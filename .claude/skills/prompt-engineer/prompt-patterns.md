@@ -91,7 +91,7 @@ For iterative systems where users submit multiple versions, prevent the AI from 
 ```
 STOP CONDITION CHECKS:
 Always evaluate these four conditions:
-1. artistic_above_threshold: Is artistic score >= 8.8?
+1. artistic_above_threshold: Is artistic score >= 8.3?
 2. no_structural_flaws: Are there no major composition/exposure/focus flaws?
 3. lane_consistency_above_85: Is lane consistency >= 85%?
 4. diminishing_returns: Would further editing yield only marginal improvement?

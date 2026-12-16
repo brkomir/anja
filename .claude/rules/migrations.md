@@ -1,4 +1,9 @@
+---
+paths: ["supabase/migrations/**", "scripts/run-migration.mjs", "scripts/apply-all-migrations.mjs", "scripts/lib/migration-review-gate.mjs", "scripts/lib/migration-apply-order.mjs", "scripts/lib/migration-record.mjs", "scripts/migration-notation-reconcile.mjs", "scripts/promote-migration-gate.mjs", "scripts/migration-column-acl-check.py", "scripts/seed-migration-history.mjs", ".claude/hooks/expand-before-code-warn.sh", ".claude/hooks/migration-commit-msg-warn.sh", "scripts/promote-precheck.sh", ".claude/skills/migration/**"]
+---
+
 # Migration Rules
+<!-- Scoped by the `paths:` frontmatter above, so it loads only after a matching file is read; creating a new migration file reads none first, so read this file before writing one. -->
 
 A file in `supabase/migrations/` is not an applied migration and nothing in the schema records the difference. Every rule here is a way a migration that looks applied, correct or complete is not.
 
@@ -16,7 +21,7 @@ No exceptions. RLS scopes ROWS; COLUMN exposure needs its own REVOKE + GRANT dis
 
 ### A NEW TABLE ALSO OWES COLUMN-ACL — THE PRE-PUSH CHECK ONLY *SURFACES* IT
 
-`CREATE TABLE` (especially with a jsonb AI-output/snapshot column) or a permissive `CREATE POLICY ... TO authenticated` owes a REVOKE + narrow GRANT. `scripts/migration-column-acl-check.py` (in `.githooks/pre-push`; neither is in this copy) is warn-mode — never blocks, escape `SKIP_COLUMN_ACL_CHECK=1`; as a text-matching check it can produce false negatives. **Authoritative gate: the integration-tier column-privilege drift sentinel**.
+`CREATE TABLE` (especially with a jsonb AI-output/snapshot column) or a permissive `CREATE POLICY ... TO authenticated` owes a REVOKE + narrow GRANT. A text-matching pre-push check can surface the omission but is not the gate: it can miss one. **Authoritative gate: an integration-tier column-privilege drift test.**
 
 ### A NEW PREFERENCE COLUMN'S DEFAULT MUST MATCH `DEFAULT_PREFS` TOO
 

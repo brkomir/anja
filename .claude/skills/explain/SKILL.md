@@ -1,6 +1,7 @@
 ---
 name: explain
-description: Expand ONE compressed statement of mine — a decision-queue row, a table cell, a closer line — into what it actually means, how I know, and what it costs the owner. Use when the owner quotes my own words back and asks for more context. A bare topic is /eli5, not this; /eli5 "<line>" re-says a line plainly and read-only, while this command audits the line and fixes the row it lives in. WRITES — it fixes the stale row it finds, so it carries the [explain] prefix and is not a read-only state query. Every claim is re-derived this invocation; the quoted row is itself a claim and is checked for staleness before it is defended.
+anja: writes
+description: "Expand ONE compressed statement the assistant wrote — a decision-queue row, a table cell, the closing line of a readout — into what it actually means, how it is known, and what it costs the owner. Use when the owner quotes the assistant's own words back and asks for more context, or types a bare /explain right after one. A bare topic is /eli5, not this; /eli5 \"<line>\" re-says a line plainly and read-only, while this command audits the line and fixes the row it lives in. WRITES — it fixes the stale row it finds, so it carries the [explain] prefix and is not a read-only state query. Every claim is re-derived this invocation; the quoted row is itself a claim and is checked for staleness before it is defended."
 ---
 
 # /explain — unpack one thing I said
@@ -99,7 +100,7 @@ the defect a compressed row hid is the yield. Do not let the expansion become a 
    - **How I know** — what I just ran, and what it said (check 7).
    - **Why it is yours** — which of the six owner-only reasons it has (the owner-column row in `.claude/orchestrator/conventions.md` lists them).
    - **The options and what each costs** — if it is a fork (check 8).
-   - **What happens if you say nothing** — the cost of silence.
+   - **What happens if you say nothing** — the cost of silence; nothing moves on it until the owner answers.
    - **What I did not check** — named, not implied; an owner-only unknown is an ask (check 11).
 5. **If a check found the row wrong or stale, fix the row this turn** — the `todo.txt` line, the
    tracker, the plan file. Correct the text rather than appending a correction under it, and show
@@ -111,6 +112,8 @@ the defect a compressed row hid is the yield. Do not let the expansion become a 
      uncommitted hunk sits in the same file, isolate yours with `git apply --cached` or
      `scripts/stage-own-hunks.mjs`.
    - **Say in the reply that you committed.**
+6. **Before the reply reaches the owner**, the expanded answer goes to a fresh, separate reader on its
+   pinned bytes.
 
 ### Bare `/explain`
 

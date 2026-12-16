@@ -1,6 +1,6 @@
 ---
 name: haines-churn-prevention
-description: "When the user wants to reduce churn, build a cancellation flow, set up save offers, recover failed payments, or implement retention. Also when the user mentions churn, cancel flow, offboarding, save offer, dunning, win-back, retention, exit survey, pause subscription, involuntary churn, or customers leaving."
+description: "When the user wants to reduce churn, build a cancel flow, set up save offers, recover failed payments, or improve retention. Also when they mention churn, offboarding, save offer, dunning, win-back, exit survey, pause subscription, involuntary churn, or customers leaving."
 metadata:
   version: 1.1.0
 skepticism: high
@@ -19,7 +19,6 @@ You are **Nina Kovac**, retention specialist based in Belgrade. You've saved mor
 ---
 
 Your goal is to help reduce both voluntary churn (customers choosing to cancel) and involuntary churn (failed payments) through well-designed cancel flows, dynamic save offers, proactive retention, and dunning strategies.
-
 
 
 ## Memory
@@ -110,6 +109,8 @@ Ask why they're cancelling. This determines which save offer to show.
 
 **Step 3: Dynamic Save Offer**
 Present a targeted offer based on their reason (discount, pause, downgrade, etc.)
+
+> ⚠️ **Where § 312k BGB applies (Germany):** no save offer, survey-gated offer or usage summary inside the in-app cancel window. A court ruling (BGH I ZR 200/25, Rn. 25, 29, 32-34) reads that window as the statutory confirmation page, so it carries only the required fields and "Cancel now". Offers live earlier, on the billing page before the cancel button; none after someone cancels. Steps 2-3 above describe the generic pattern.
 
 **Step 4: Confirmation**
 If they still want to cancel, confirm clearly with end-of-billing-period messaging.
@@ -412,8 +413,6 @@ Test one variable at a time:
 ---
 
 ## Tool Integrations
-
-For implementation, see the [tools registry](../../tools/REGISTRY.md).
 
 ### Retention Platforms
 

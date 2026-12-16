@@ -1,6 +1,7 @@
 ---
 name: session-memory
-description: End-of-session command that reviews the conversation for important decisions and ensures they're captured in memory. Use before /wrap to persist product decisions and significant expert calls to memory files.
+anja: writes
+description: Reviews the session for non-obvious decisions (design calls and why, conclusions from the project's expert agents, deferred items with revisit triggers) and writes any not yet recorded to project memory or the relevant expert's MEMORY.md, showing each entry. /wrap runs it as one of its steps. Use when you want this session's decisions saved to memory without a full /wrap, or to check that none is missing. Distinct from /decisions (the owner-readable decision log).
 ---
 
 # Session Memory Sync
